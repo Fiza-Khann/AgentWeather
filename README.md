@@ -17,9 +17,9 @@ Open-Meteo CAMS AQ ─┴─> Feature pipeline (hourly) ─> Hopsworks Feature S
 - [x] **M1 · Data & features**: ingestion, source fusion, imputation, features, backfill, local/Hopsworks store
 - [x] **M1 · Training v1**: naive baseline, Ridge/Logistic, Random Forest, HistGBM; time split; champion/challenger registry
 - [x] **M1 · CI/CD**: hourly feature job, daily + on-drift training job, tests + lint on every push
-- [ ] **M2 · EDA notebook** for every metric
-- [ ] **M2 · Statistical (SARIMAX/Prophet) and deep-learning (LSTM) models**
-- [ ] **M2 · Explainability** with SHAP
+- [x] **M2 · EDA notebook** for every metric ([notebooks/01_eda.ipynb](notebooks/01_eda.ipynb))
+- [x] **M2 · Statistical (Fourier-seasonal SARIMAX) and deep-learning (LSTM) models**, plus Poisson loss for rain amount
+- [x] **M2 · Explainability** with SHAP (global importance per target, saved with every registered model)
 - [ ] **M3 · LangGraph agents**: Forecast, Alert, Weather Report, Drift (Groq LLM + rule-based fallbacks)
 - [ ] **M3 · Logs in the feature store**: forecast ledger, agent call/failure log, drift log
 - [ ] **M4 · Streamlit dashboard** (Streamlit Community Cloud)
@@ -33,8 +33,12 @@ agentweather/        library code
   sources.py         Open-Meteo weather + air-quality clients and source fusion
   features.py        imputation, time/derived features, 24h targets
   store.py           Hopsworks feature store, local Parquet fallback
-  modeling.py        model zoo, time split, metrics
+  modeling.py        forecasters (SARIMAX, Ridge/RF/HistGBM, LSTM), time split, metrics
+  explain.py         SHAP (tree + exact linear) global and per-forecast explanations
+  eda.py             EDA tables and plots (notebook + dashboard)
   registry.py        Hopsworks model registry, local fallback
+notebooks/
+  01_eda.ipynb       EDA of all six metrics, with findings
 pipelines/
   feature_pipeline.py  hourly job
   backfill.py          historical backfill
@@ -48,6 +52,7 @@ tests/               pytest unit tests (no network needed)
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build, ~200 MB
 pip install -r requirements.txt -r requirements-dev.txt
 cp .env.example .env        # add HOPSWORKS_API_KEY, or leave empty to use a local Parquet store
 
@@ -94,22 +99,44 @@ change (1, 3, 24 h), rolling mean (3, 6, 24 h) and 24 h rolling std/sum.
 **Targets.** Each observation shifted 24 h ahead on a strict hourly grid. Wind direction is predicted via u/v
 components. Rain probability is a classifier on `precip > 0.1 mm`. The newest 24 h have no target and are only used for forecasting.
 
+**Models.** Every candidate has the same `fit(frame) / predict(frame)` interface, and the forecast for t+24 h uses rows ≤ t only:
+
+* *baseline*: persistence (value at t).
+* *statistical*: regression with ARMA(2,1) errors. Fourier daily and yearly terms carry the seasonality, and the
+  24-step forecast from every origin is computed in one pass from the Kalman-filtered states (Z·T²⁴·a<sub>t|t</sub>).
+  A unit test checks this against statsmodels' own `forecast()`.
+* *classical ML*: Ridge / Logistic, Random Forest, HistGradientBoosting (+ Poisson loss for rain amount).
+* *deep learning*: one LSTM over the previous 48 h, predicting all regression targets jointly.
+
+**Explainability.** SHAP values (TreeExplainer for trees, exact linear SHAP for Ridge/Logistic) on 500 test rows.
+The top features are stored in each registered model's metadata, and charts go to `reports/shap/`.
+
 **Evaluation.** Chronological train/val/test (70/15/15) with a 24 h purge between parts. RMSE, MAE and R² against
 a naive persistence baseline (value 24 h before the target time).
 
 **Promotion.** The best validation model is refit on train+val and scored on test. It replaces the registry champion
 only if it beats it on test rows the champion never saw.
 
-## First results (Karachi, 2023-01 → 2026-12, test = last ~7 months)
+## Results (Karachi, train 2023-01 → 2025-06, test 2026-05 → 2026-12)
 
-| Metric | Best model | Test RMSE | Naive RMSE |
-|---|---|---|---|
-| AQI | HistGBM | 9.66 | 12.40 |
-| Temperature (°C) | Ridge | 0.85 | 0.89 |
-| Precipitation (mm) | Ridge | 0.068 | 0.066 |
-| Humidity (%) | Random Forest | 8.42 | 9.80 |
-| UV index | Random Forest | 0.43 | 0.52 |
-| Wind speed (km/h) | Ridge | 2.78 | 3.02 |
-| Rain probability (√Brier) | Logistic | 0.145 | 0.195 |
+Test RMSE per model family (lower is better; **bold** = best):
 
-Precipitation amount does not beat persistence yet: rain is rare in Karachi. This is planned work for M2.
+| Metric | Naive | SARIMAX | Ridge | Random Forest | HistGBM | LSTM |
+|---|---|---|---|---|---|---|
+| AQI | 12.43 | 11.26 | 9.69 | 9.85 | **9.58** | 10.32 |
+| Temperature (°C) | 0.881 | 1.573 | 0.831 | **0.814** | 0.831 | 0.905 |
+| Precipitation (mm/h) ¹ | 0.066 | 0.068 | 0.071 | 0.053 | 0.064 | 0.071 |
+| Humidity (%) | 9.77 | 11.38 | 8.81 | **8.53** | 8.68 | 9.13 |
+| UV index | 0.518 | 0.559 | 0.457 | **0.429** | 0.443 | 0.502 |
+| Wind speed (km/h) | 3.02 | 3.26 | 2.82 | **2.76** | 2.89 | 3.93 |
+| Rain probability (√Brier) | 0.195 | – | 0.145 (logistic) | **0.141** | **0.141** | – |
+| Wind direction (circular MAE) | 18.3° | | | | | deployed u/v models: **16.5°** |
+
+¹ HistGBM with Poisson loss reaches **0.052**, the best on test. Validation picks a different model for
+precipitation because the validation window has few rain events, so precipitation-amount scores are noisy.
+
+**Takeaways.** Tree ensembles and Ridge beat persistence on every metric. The gain is largest for AQI (−23% RMSE)
+and wind direction, and smallest for temperature and UV, where persistence is already strong (r ≈ 0.97 at 24 h, see the
+EDA). SARIMAX only captures seasonality plus short memory, so it beats persistence on AQI but not on the near-periodic
+metrics. SHAP shows the drivers: PM2.5 and its rolling means for AQI, current value and 24 h lag for temperature, UV and
+humidity, and pressure tendency for wind and rain.

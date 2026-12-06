@@ -46,3 +46,18 @@ OBS_COLUMNS = [
 FORECAST_METRICS = ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed", "wind_direction"]
 
 RAIN_THRESHOLD_MM = 0.1  # an hour with more than this counts as "rain"
+
+LOCAL_TIMEZONE = os.getenv("CITY_TIMEZONE") or "Asia/Karachi"  # for EDA / dashboard display only
+
+# Hazard levels per metric: (level name, lower bound), checked from most to least severe.
+# Sources: US EPA AQI categories; WHO UV index; Beaufort scale (wind); AMS rain-rate classes;
+# Pakistan Meteorological Department heatwave criterion (>= 40 C) for temperature.
+HAZARD_THRESHOLDS = {
+    "aqi": [("hazardous", 301), ("very_unhealthy", 201), ("unhealthy", 151), ("unhealthy_sensitive", 101)],
+    "temperature": [("extreme_heat", 45), ("heatwave", 40)],
+    "uv_index": [("extreme", 11), ("very_high", 8), ("high", 6)],
+    "wind_speed": [("gale", 62), ("strong", 39)],
+    "precipitation": [("violent_rain", 50), ("heavy_rain", 7.6)],
+    "humidity": [("very_humid", 90)],
+}
+COLD_THRESHOLD_C = 5.0  # temperature at or below this is a cold hazard

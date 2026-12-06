@@ -28,6 +28,11 @@ LAGS = (1, 3, 6, 24)
 ROLL_WINDOWS = (3, 6, 24)
 
 
+def to_unix_seconds(ts: pd.Series) -> pd.Series:
+    """Unit-safe epoch seconds (works for datetime64[ns] and Hopsworks' datetime64[us])."""
+    return ((ts - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(seconds=1)).astype("int64")
+
+
 def to_hourly_grid(df: pd.DataFrame) -> pd.DataFrame:
     df = df.sort_values("timestamp").drop_duplicates("timestamp", keep="last")
     idx = pd.date_range(df["timestamp"].min(), df["timestamp"].max(), freq="h", name="timestamp")
@@ -107,7 +112,7 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     new["precipitation_roll_sum_24h"] = df["precipitation"].rolling(24, min_periods=24).sum()
     df = pd.concat([df, pd.DataFrame(new, index=df.index)], axis=1)
 
-    df["unix_time"] = (df["timestamp"].astype("int64") // 10**9).astype("int64")
+    df["unix_time"] = to_unix_seconds(df["timestamp"])
     return df
 
 

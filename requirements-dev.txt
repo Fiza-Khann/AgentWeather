@@ -1,3 +1,6 @@
 -r requirements-core.txt
 pytest>=8
 ruff>=0.5
+nbformat>=5.9
+nbconvert>=7
+ipykernel>=6
