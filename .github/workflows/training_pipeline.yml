@@ -27,14 +27,14 @@ jobs:
       CITY_LON: ${{ vars.CITY_LON }}
       REASON: ${{ github.event_name == 'repository_dispatch' && 'drift' || github.event.inputs.reason || 'scheduled' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
       - run: python -m pipelines.training_pipeline --reason "$REASON"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: training-report
           path: reports/training_report.json
