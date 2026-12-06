@@ -52,12 +52,9 @@ class LocalRegistry:
 class HopsworksRegistry:
     def __init__(self, project=None):
         if project is None:
-            import hopsworks
+            from .store import hopsworks_login
 
-            kwargs = {"api_key_value": config.HOPSWORKS_API_KEY}
-            if config.HOPSWORKS_PROJECT:
-                kwargs["project"] = config.HOPSWORKS_PROJECT
-            project = hopsworks.login(**kwargs)
+            project = hopsworks_login()
         self.mr = project.get_model_registry()
 
     def load_champion(self, target: str):
