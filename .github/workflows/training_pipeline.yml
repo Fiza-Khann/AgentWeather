@@ -1,0 +1,40 @@
+name: Training pipeline (daily + on drift)
+
+on:
+  schedule:
+    - cron: "30 2 * * *"  # every day at 02:30 UTC
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Why is this run happening?"
+        default: manual
+  repository_dispatch:
+    types: [drift-detected]  # sent by the Drift Agent
+
+concurrency:
+  group: training-pipeline
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ vars.HOPSWORKS_PROJECT }}
+      CITY_NAME: ${{ vars.CITY_NAME }}
+      CITY_LAT: ${{ vars.CITY_LAT }}
+      CITY_LON: ${{ vars.CITY_LON }}
+      REASON: ${{ github.event_name == 'repository_dispatch' && 'drift' || github.event.inputs.reason || 'scheduled' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pipelines.training_pipeline --reason "$REASON"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: training-report
+          path: reports/training_report.json
