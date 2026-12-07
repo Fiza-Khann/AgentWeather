@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from agentweather import config
-from agentweather.drift import build_reference
+from agentweather.drift import build_reference, calibrate_thresholds
 from agentweather.explain import global_importance, plot_importance
 from agentweather.features import add_targets, feature_columns, wind_direction_from_uv
 from agentweather.modeling import (
@@ -160,16 +160,25 @@ def run(reason: str = "scheduled", force_promote: bool = False, skip: tuple[str,
                                            "naive_test": {"circular_mae_deg": circular_mae(true_dir, naive_dir)}}
 
     # Data-drift reference for the Drift Agent: same-month distributions of the training data.
-    local = fit_trainval["timestamp"].dt.tz_convert(config.LOCAL_TIMEZONE)
-    reference = {m: build_reference(fit_trainval[m], local)
-                 for m in ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed"]}
+    reference = drift_reference(fit_trainval)
     registry.save("drift_reference", reference, {
         "target": "drift_reference", "model_type": "drift_reference", "family": "reference",
         "trained_until": trained_until.isoformat(), "test_metrics": {}, "format": MODEL_FORMAT})
-    report["drift_reference_months"] = {m: sorted(r) for m, r in reference.items()}
+    report["drift_thresholds"] = {m: r["thresholds"] for m, r in reference.items()}
 
     (REPORT_DIR / "training_report.json").write_text(json.dumps(report, indent=2, default=_json_default))
     return report
+
+
+def drift_reference(frame: pd.DataFrame) -> dict:
+    """Same-month distributions per metric plus PSI thresholds calibrated on the frame's own 7-day windows."""
+    local = frame["timestamp"].dt.tz_convert(config.LOCAL_TIMEZONE)
+    reference = {}
+    for m in ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed"]:
+        ref = build_reference(frame[m], local)
+        ref["thresholds"] = calibrate_thresholds(frame[m], local, ref)
+        reference[m] = ref
+    return reference
 
 
 def _json_default(o):

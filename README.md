@@ -23,7 +23,7 @@ Open-Meteo CAMS AQ ─┴─> Feature pipeline (hourly) ─> Hopsworks Feature S
 - [x] **M3 · LangGraph agents**: Forecast, Alert, Weather Report, Drift (Groq LLM + rule-based fallbacks)
 - [x] **M3 · Logs in the feature store**: forecast ledger, agent call/failure log, drift log
 - [x] **M4 · Streamlit dashboard** ([app/streamlit_app.py](app/streamlit_app.py), Streamlit Community Cloud)
-- [ ] **M5 · Final report**
+- [x] **M5 · Final report** ([docs/report.md](docs/report.md)) and agent evaluation ([docs/agent_evaluation.md](docs/agent_evaluation.md))
 
 ## Project layout
 
@@ -42,6 +42,7 @@ agentweather/        library code
   drift.py           data drift (PSI vs. same-month reference) and model drift (live vs. test RMSE)
   notify.py          retrain trigger (repository_dispatch + issue) and team alerts
   dashboard_data.py  data loaders and helpers for the dashboard
+  evaluation.py      agent evaluation: alert backtest, drift false-alarm/detection rates, LLM stats
   agents/            LangGraph graph: state, Forecast, Alert, Weather Report, Drift agents, log persistence
 app/
   streamlit_app.py   dashboard (Streamlit Community Cloud)
@@ -52,6 +53,9 @@ pipelines/
   hourly.py            hourly job: ingestion + agent graph
   backfill.py          historical backfill
   training_pipeline.py daily / on-drift job
+  evaluate_agents.py   agent performance report (docs/agent_evaluation.md)
+docs/
+  report.md            final report
 tests/               pytest unit tests (no network needed)
 .github/workflows/   CI, hourly features, daily training
 ```
@@ -161,8 +165,9 @@ forecast ─> alert ─> weather_report (daily, 06:00 local) ─> drift ─> log
   heat index, Beaufort wind ≥ 39 km/h, heavy rain ≥ 7.6 mm/h, humidity extremes, cold ≤ 5 °C). New hazards get messages
   for the public, sensitive groups and outdoor workers from the LLM. If the LLM fails, rule-based templates are used.
 * **Weather Report Agent** writes a short daily news-style report from the forecast and alerts.
-* **Drift Agent** checks *data drift* (PSI of the last 7 days against the same month in the training data; warning
-  at 0.25, retrain at 0.5) and *model drift* (live RMSE from the ledger ≥ 1.5× test RMSE, at least 48 pairs).
+* **Drift Agent** checks *data drift* (PSI of the last 7 days against the same month in the training data, with
+  per-metric thresholds calibrated on the training data's own 7-day windows: 95th / 99th percentile, at least
+  0.25 / 0.5) and *model drift* (live RMSE from the ledger ≥ 1.5× test RMSE, at least 48 pairs).
   On drift it triggers the training workflow and opens an issue, with a 24-hour cooldown.
 
 **LLM.** Groq `openai/gpt-oss-120b`, falling back to `openai/gpt-oss-20b`, in JSON mode with schema validation.
