@@ -66,7 +66,9 @@ class HopsworksRegistry:
             return None, None
         latest = max(models, key=lambda m: m.version)
         path = Path(latest.download())
-        return joblib.load(path / "model.joblib"), json.loads((path / "meta.json").read_text())
+        meta = json.loads((path / "meta.json").read_text())
+        meta["version"] = latest.version
+        return joblib.load(path / "model.joblib"), meta
 
     def save(self, target: str, model, meta: dict) -> int:
         with tempfile.TemporaryDirectory() as tmp:

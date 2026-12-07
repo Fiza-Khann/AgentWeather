@@ -62,15 +62,6 @@ python -m pipelines.training_pipeline             # train, evaluate, register
 pytest -q
 ```
 
-**Windows note.** `hopsworks` depends on `pyjks` → `twofish`, which needs a C compiler on Windows. Install
-everything except `twofish` instead (Hopsworks does not use it):
-
-```powershell
-pip install --dry-run --report rep.json "hopsworks[python]>=4.1,<5"
-python -c "import json;r=json.load(open('rep.json',encoding='utf-8'));open('pkgs.txt','w').write('\n'.join(i['metadata']['name']+'=='+i['metadata']['version'] for i in r['install'] if i['metadata']['name'].lower()!='twofish'))"
-pip install --no-deps -r pkgs.txt
-```
-
 ## GitHub Actions setup
 
 | Kind | Name | Value |

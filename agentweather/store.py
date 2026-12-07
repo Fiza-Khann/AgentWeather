@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import os
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -28,7 +30,9 @@ class LocalStore:
         return self.root / f"{name}_v{version}.parquet"
 
     def insert(self, name: str, df: pd.DataFrame, primary_key: list[str], event_time: str | None = None,
-               description: str = "", version: int = config.FG_VERSION) -> None:
+               description: str = "", version: int = config.FG_VERSION, materialize: bool = True) -> None:
+        if df.empty:
+            return
         path = self._path(name, version)
         if path.exists():
             df = pd.concat([pd.read_parquet(path), df], ignore_index=True)
@@ -43,6 +47,15 @@ class LocalStore:
         if not path.exists():
             raise FileNotFoundError(f"No local feature group {path}. Run the backfill first.")
         return pd.read_parquet(path)
+
+    def read_since(self, name: str, time_col: str, since: pd.Timestamp,
+                   version: int = config.FG_VERSION) -> pd.DataFrame:
+        """Rows with ``time_col >= since``; empty frame if the group does not exist yet."""
+        try:
+            df = self.read(name, version)
+        except FileNotFoundError:
+            return pd.DataFrame()
+        return df[pd.to_datetime(df[time_col], utc=True) >= since].reset_index(drop=True)
 
 
 _project = None
@@ -64,46 +77,83 @@ def hopsworks_login():
         if config.HOPSWORKS_PROJECT:
             kwargs["project"] = config.HOPSWORKS_PROJECT
         _project = hopsworks.login(**kwargs)
-        _use_downloaded_pem_files()
     return _project
-
-
-def _use_downloaded_pem_files() -> None:
-    """Workaround for inserts through Kafka.
-
-    hsfs rebuilds PEM files from the project's JKS keystores with ``pyjks``, which cannot decrypt
-    the keystores Hopsworks now issues (PyAsn1Error), and writes them to a hard-coded ``/tmp``.
-    The client already downloaded the same certificates as PEM files at login, so reuse those.
-    """
-    from hopsworks_common import client
-
-    inst = client.get_instance()
-    paths = [getattr(inst, f"_get_{n}_path", None) for n in ("ca_chain", "client_cert", "client_key")]
-    if not all(paths) or not all(Path(p()).exists() for p in paths):
-        log.warning("Downloaded PEM files not found: keeping the default hsfs keystore handling")
-        return
-    inst._write_pem = lambda *args, **kwargs: tuple(p() for p in paths)
 
 
 class HopsworksStore:
     def __init__(self):
         self.project = hopsworks_login()
         self.fs = self.project.get_feature_store()
+        self._scheduled: set[str] = set()
 
     def _fg(self, name, version, primary_key=None, event_time=None, description=""):
         return self.fs.get_or_create_feature_group(
             name=name, version=version, primary_key=primary_key or [], event_time=event_time,
             description=description, online_enabled=False,
+            # All groups use Hudi (5.x defaults new groups to Delta, which needs the extra `deltalake` package).
+            time_travel_format="HUDI",
         )
 
     def insert(self, name: str, df: pd.DataFrame, primary_key: list[str], event_time: str | None = None,
-               description: str = "", version: int = config.FG_VERSION) -> None:
-        fg = self._fg(name, version, primary_key, event_time, description)
-        fg.insert(df, write_options={"wait_for_job": True})
-        log.info("Hopsworks: inserted %d rows into %s v%d", len(df), name, version)
+               description: str = "", version: int = config.FG_VERSION, materialize: bool = True,
+               attempts: int = 3) -> None:
+        """Upsert ``df``.
+
+        ``materialize=True``: start the Spark materialization job and wait for it (backfill, one-off writes).
+        ``materialize=False``: only queue the rows; the group's scheduled job writes them to offline storage
+        (see ``config.MATERIALIZATION_SCHEDULES``). Used by the hourly job to stay within the CPU quota.
+        """
+        if df.empty:
+            return
+        options = ({"wait_for_job": True} if materialize
+                   else {"start_offline_materialization": False, "wait_for_job": False})
+        for attempt in range(1, attempts + 1):
+            try:
+                fg = self._fg(name, version, primary_key, event_time, description)
+                fg.insert(df, write_options=options)
+                break
+            except Exception as e:  # noqa: BLE001 - Kafka/REST hiccups: retry, then give up loudly
+                if attempt == attempts:
+                    raise
+                log.warning("Insert into %s failed (attempt %d/%d): %s; retrying", name, attempt, attempts, e)
+                time.sleep(10 * attempt)
+        log.info("Hopsworks: inserted %d rows into %s v%d%s", len(df), name, version,
+                 "" if materialize else " (queued for scheduled materialization)")
+        if not materialize:
+            self.ensure_schedule(fg)
+
+    def ensure_schedule(self, fg) -> None:
+        """Attach the staggered materialization schedule to ``fg``'s job once."""
+        cron = config.MATERIALIZATION_SCHEDULES.get(fg.name)
+        if not cron or fg.name in self._scheduled:
+            return
+        try:
+            job = fg.materialization_job
+            current = getattr(job.job_schedule, "cron_expression", None) if job.job_schedule else None
+            if current != cron:
+                job.schedule(cron_expression=cron, start_time=datetime.now(timezone.utc))
+                log.info("Scheduled materialization of %s: %s (UTC)", fg.name, cron)
+            self._scheduled.add(fg.name)
+        except Exception as e:  # noqa: BLE001 - never fail a pipeline because of scheduling
+            log.warning("Could not schedule materialization for %s: %s", fg.name, e)
 
     def read(self, name: str, version: int = config.FG_VERSION) -> pd.DataFrame:
         return self.fs.get_feature_group(name, version=version).read()
+
+    def read_since(self, name: str, time_col: str, since: pd.Timestamp,
+                   version: int = config.FG_VERSION) -> pd.DataFrame:
+        """Rows with ``time_col >= since``; empty frame if the group does not exist yet."""
+        try:
+            fg = self.fs.get_feature_group(name, version=version)
+        except Exception:  # noqa: BLE001 - hsfs raises a generic RestAPIError for a missing group
+            return pd.DataFrame()
+        if fg is None:
+            return pd.DataFrame()
+        try:
+            return fg.filter(fg[time_col] >= since.to_pydatetime()).read()
+        except Exception as e:  # noqa: BLE001 - e.g. "No hudi properties": nothing materialized yet
+            log.warning("Could not read %s yet: %s", name, str(e)[:200])
+            return pd.DataFrame()
 
 
 def get_store():

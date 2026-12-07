@@ -33,6 +33,44 @@ RAW_FG = "weather_raw"
 FEATURES_FG = "weather_features"
 FG_VERSION = int(os.getenv("FG_VERSION", "1"))
 
+# Agent logs (also feature groups)
+LEDGER_FG = "forecast_ledger"        # every forecast: run, base time, target time, metric, value, model
+CALL_LOG_FG = "agent_call_log"       # every LLM call: prompt, response, latency, status (failures = failure log)
+DRIFT_LOG_FG = "drift_log"           # every drift check: metric, type, score, threshold, action
+RUNS_FG = "agent_runs"               # one row per graph run: alerts, report, persisted state
+
+# Hopsworks writes inserted rows to offline storage with one Spark job per insert. The free tier allows
+# 6 CPUs, so several jobs at once fail ("exceeded quota"). Hourly inserts therefore only queue rows (Kafka),
+# and each group's materialization job runs on a staggered Hopsworks schedule (Quartz cron, UTC) so jobs
+# (~3.5 min each) never overlap. Logs: hourly, before the next agent run. Weather: every 6 h, incl. 01:49
+# and 01:55, before the 02:30 training run.
+MATERIALIZATION_SCHEDULES = {
+    RUNS_FG: "0 25 * ? * * *",
+    LEDGER_FG: "0 31 * ? * * *",
+    CALL_LOG_FG: "0 37 * ? * * *",
+    DRIFT_LOG_FG: "0 43 * ? * * *",
+    FEATURES_FG: "0 49 1/6 ? * * *",
+    RAW_FG: "0 55 1/6 ? * * *",
+}
+
+# --- LLM (Alert + Weather Report agents) ------------------------------------
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+LLM_MODELS = [m for m in (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b",
+                          os.getenv("GROQ_FALLBACK_MODEL") or "openai/gpt-oss-20b") if m]
+LLM_TIMEOUT_S = 45
+
+# --- Drift agent --------------------------------------------------------------
+DRIFT_WINDOW_HOURS = 168             # live window compared with the training reference
+PSI_WARN, PSI_RETRAIN = 0.25, 0.5    # population stability index thresholds
+MODEL_DRIFT_RATIO = 1.5              # recent RMSE / validation-period RMSE that counts as drift
+MODEL_DRIFT_MIN_PAIRS = 48           # need at least this many matured forecasts
+RETRAIN_COOLDOWN_HOURS = 24
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY")   # owner/repo, set automatically in Actions
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL")
+
+REPORT_LOCAL_HOUR = 6                # daily weather report is written in the first run after 06:00 local
+
 # --- Metrics ----------------------------------------------------------------
 # Observation columns produced by the ingestion step (after fusion).
 OBS_COLUMNS = [

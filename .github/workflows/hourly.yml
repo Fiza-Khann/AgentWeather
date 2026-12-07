@@ -1,0 +1,43 @@
+name: Hourly (features + agents)
+
+on:
+  schedule:
+    - cron: "5 * * * *"   # every hour at :05 UTC
+  workflow_dispatch:
+    inputs:
+      force_report:
+        description: "Write a weather report even if none is due"
+        type: boolean
+        default: false
+
+concurrency:
+  group: hourly
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # repository_dispatch: the Drift Agent triggers the training workflow
+  issues: write     # the Drift Agent opens an issue to alert the team
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HOPSWORKS_API_KEY: ${{ secrets.HOPSWORKS_API_KEY }}
+      HOPSWORKS_PROJECT: ${{ vars.HOPSWORKS_PROJECT }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CITY_NAME: ${{ vars.CITY_NAME }}
+      CITY_LAT: ${{ vars.CITY_LAT }}
+      CITY_LON: ${{ vars.CITY_LON }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - name: Ingestion + Forecast, Alert, Weather Report and Drift agents
+        run: python -m pipelines.hourly ${{ github.event.inputs.force_report == 'true' && '--force-report' || '' }}
