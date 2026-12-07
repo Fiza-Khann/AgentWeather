@@ -20,9 +20,9 @@ Open-Meteo CAMS AQ ─┴─> Feature pipeline (hourly) ─> Hopsworks Feature S
 - [x] **M2 · EDA notebook** for every metric ([notebooks/01_eda.ipynb](notebooks/01_eda.ipynb))
 - [x] **M2 · Statistical (Fourier-seasonal SARIMAX) and deep-learning (LSTM) models**, plus Poisson loss for rain amount
 - [x] **M2 · Explainability** with SHAP (global importance per target, saved with every registered model)
-- [ ] **M3 · LangGraph agents**: Forecast, Alert, Weather Report, Drift (Groq LLM + rule-based fallbacks)
-- [ ] **M3 · Logs in the feature store**: forecast ledger, agent call/failure log, drift log
-- [ ] **M4 · Streamlit dashboard** (Streamlit Community Cloud)
+- [x] **M3 · LangGraph agents**: Forecast, Alert, Weather Report, Drift (Groq LLM + rule-based fallbacks)
+- [x] **M3 · Logs in the feature store**: forecast ledger, agent call/failure log, drift log
+- [x] **M4 · Streamlit dashboard** ([app/streamlit_app.py](app/streamlit_app.py), Streamlit Community Cloud)
 - [ ] **M5 · Final report**
 
 ## Project layout
@@ -37,10 +37,19 @@ agentweather/        library code
   explain.py         SHAP (tree + exact linear) global and per-forecast explanations
   eda.py             EDA tables and plots (notebook + dashboard)
   registry.py        Hopsworks model registry, local fallback
+  hazards.py         hazard thresholds (EPA AQI, WHO UV, PMD heat, Beaufort wind, AMS rain) and detection
+  llm.py             Groq client: model fallback chain, JSON validation, every call logged
+  drift.py           data drift (PSI vs. same-month reference) and model drift (live vs. test RMSE)
+  notify.py          retrain trigger (repository_dispatch + issue) and team alerts
+  dashboard_data.py  data loaders and helpers for the dashboard
+  agents/            LangGraph graph: state, Forecast, Alert, Weather Report, Drift agents, log persistence
+app/
+  streamlit_app.py   dashboard (Streamlit Community Cloud)
 notebooks/
   01_eda.ipynb       EDA of all six metrics, with findings
 pipelines/
-  feature_pipeline.py  hourly job
+  feature_pipeline.py  feature ingestion
+  hourly.py            hourly job: ingestion + agent graph
   backfill.py          historical backfill
   training_pipeline.py daily / on-drift job
 tests/               pytest unit tests (no network needed)
@@ -68,7 +77,12 @@ pytest -q
 |---|---|---|
 | Secret | `HOPSWORKS_API_KEY` | API key from app.hopsworks.ai |
 | Variable | `HOPSWORKS_PROJECT` | your Hopsworks project name |
+| Secret | `GROQ_API_KEY` | Groq API key (agents fall back to templates without it) |
+| Secret (optional) | `DISCORD_WEBHOOK_URL` | team alerts for drift and failures |
 | Variable (optional) | `CITY_NAME`, `CITY_LAT`, `CITY_LON` | change the city |
+
+`GITHUB_TOKEN` is provided by Actions. The hourly workflow uses it to send the `drift-detected` repository_dispatch
+that starts a retrain and to open a GitHub issue.
 
 Run the backfill once (locally, with the key in `.env`) before the scheduled jobs start.
 
@@ -131,3 +145,51 @@ and wind direction, and smallest for temperature and UV, where persistence is al
 EDA). SARIMAX only captures seasonality plus short memory, so it beats persistence on AQI but not on the near-periodic
 metrics. SHAP shows the drivers: PM2.5 and its rolling means for AQI, current value and 24 h lag for temperature, UV and
 humidity, and pressure tendency for wind and rain.
+
+## Agent layer (LangGraph)
+
+`pipelines/hourly.py` ingests the newest hours and runs one LangGraph `StateGraph`. All nodes read and write one shared
+`AgentState`, and the previous run's state is reloaded from the `agent_runs` feature group, so alerts are not repeated:
+
+```
+forecast ─> alert ─> weather_report (daily, 06:00 local) ─> drift ─> log
+```
+
+* **Forecast Agent** loads the champion model for each target, forecasts the next 24 hours and writes them to the
+  **forecast ledger**. Once the target hour has passed, each forecast is paired with the observed value.
+* **Alert Agent** checks the forecast against hazard thresholds (EPA AQI bands, WHO UV, PMD heatwave ≥ 40 °C,
+  heat index, Beaufort wind ≥ 39 km/h, heavy rain ≥ 7.6 mm/h, humidity extremes, cold ≤ 5 °C). New hazards get messages
+  for the public, sensitive groups and outdoor workers from the LLM. If the LLM fails, rule-based templates are used.
+* **Weather Report Agent** writes a short daily news-style report from the forecast and alerts.
+* **Drift Agent** checks *data drift* (PSI of the last 7 days against the same month in the training data; warning
+  at 0.25, retrain at 0.5) and *model drift* (live RMSE from the ledger ≥ 1.5× test RMSE, at least 48 pairs).
+  On drift it triggers the training workflow and opens an issue, with a 24-hour cooldown.
+
+**LLM.** Groq `openai/gpt-oss-120b`, falling back to `openai/gpt-oss-20b`, in JSON mode with schema validation.
+Every call, including failed ones, is written to `agent_call_log` with agent, model, latency, tokens and error.
+Failed calls are the failure log.
+
+**Logs (Hopsworks feature groups).** `forecast_ledger`, `agent_call_log`, `drift_log`, `agent_runs`. Rows are queued
+hourly and materialized by staggered Hopsworks schedules. The free tier has 6 CPUs, so the jobs must not overlap.
+As a result, the newest run becomes readable up to about an hour after it finishes.
+
+## Dashboard
+
+[app/streamlit_app.py](app/streamlit_app.py), laid out like a weather report:
+
+* **Weather report**: current conditions, active alerts with audience-specific messages, the daily news report and
+  24-hour forecast charts for every metric (AQI colored by EPA band, wind direction as compass points).
+* **Agent activity**: alert history, LLM calls (latency, fallbacks, failures), drift events, and forecast skill
+  (live RMSE from the ledger).
+* **Models & explanations**: champion per target versus naive, and SHAP feature importance.
+* **Data exploration**: EDA charts over the feature store.
+
+Run locally with `pip install -r app/requirements.txt && streamlit run app/streamlit_app.py`.
+
+**Deploy on Streamlit Community Cloud:** *New app* → repository `Fiza-Khann/AgentWeather`, branch `main`,
+main file `app/streamlit_app.py`. Under *Advanced settings → Secrets* add:
+
+```toml
+HOPSWORKS_API_KEY = "..."
+HOPSWORKS_PROJECT = "agent_weather_shine"
+```

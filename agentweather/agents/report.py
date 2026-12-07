@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .. import config
+from ..dashboard_data import compass
 
 log = logging.getLogger(__name__)
 
@@ -21,15 +22,10 @@ SYSTEM = (
     "Use only the facts provided; keep every number, unit and time exactly as given. Do not invent hazards, "
     "places or records. Reply with a JSON object only."
 )
-COMPASS = "N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW".split()
 
 
 def _local(ts) -> str:
     return pd.Timestamp(ts).tz_convert(config.LOCAL_TIMEZONE).strftime("%a %H:%M")
-
-
-def compass(deg: float) -> str:
-    return COMPASS[int(((deg % 360) + 11.25) // 22.5) % 16]
 
 
 def facts(state: dict) -> dict:

@@ -48,6 +48,9 @@ class LocalStore:
             raise FileNotFoundError(f"No local feature group {path}. Run the backfill first.")
         return pd.read_parquet(path)
 
+    def read_columns(self, name: str, columns: list[str], version: int = config.FG_VERSION) -> pd.DataFrame:
+        return self.read(name, version)[columns]
+
     def read_since(self, name: str, time_col: str, since: pd.Timestamp,
                    version: int = config.FG_VERSION) -> pd.DataFrame:
         """Rows with ``time_col >= since``; empty frame if the group does not exist yet."""
@@ -139,6 +142,11 @@ class HopsworksStore:
 
     def read(self, name: str, version: int = config.FG_VERSION) -> pd.DataFrame:
         return self.fs.get_feature_group(name, version=version).read()
+
+    def read_columns(self, name: str, columns: list[str], version: int = config.FG_VERSION) -> pd.DataFrame:
+        """Only ``columns``: much faster than reading all ~200 feature columns."""
+        fg = self.fs.get_feature_group(name, version=version)
+        return fg.select(columns).read()
 
     def read_since(self, name: str, time_col: str, since: pd.Timestamp,
                    version: int = config.FG_VERSION) -> pd.DataFrame:

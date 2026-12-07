@@ -39,6 +39,13 @@ class LocalRegistry:
         d = self.root / name / f"v{versions[-1]}"
         return joblib.load(d / "model.joblib"), json.loads((d / "meta.json").read_text())
 
+    def load_champion_meta(self, target: str) -> dict | None:
+        versions = self._versions(model_name(target))
+        if not versions:
+            return None
+        meta = json.loads((self.root / model_name(target) / f"v{versions[-1]}" / "meta.json").read_text())
+        return {**meta, "version": versions[-1]}
+
     def save(self, target: str, model, meta: dict) -> int:
         name = model_name(target)
         version = (self._versions(name) or [0])[-1] + 1
@@ -56,6 +63,7 @@ class HopsworksRegistry:
 
             project = hopsworks_login()
         self.mr = project.get_model_registry()
+        self.dataset_api = project.get_dataset_api()
 
     def load_champion(self, target: str):
         try:
@@ -69,6 +77,20 @@ class HopsworksRegistry:
         meta = json.loads((path / "meta.json").read_text())
         meta["version"] = latest.version
         return joblib.load(path / "model.joblib"), meta
+
+    def load_champion_meta(self, target: str) -> dict | None:
+        """Champion metadata only (metrics, SHAP importance) without downloading the model file."""
+        try:
+            models = self.mr.get_models(model_name(target))
+        except Exception:  # noqa: BLE001
+            return None
+        if not models:
+            return None
+        latest = max(models, key=lambda m: m.version)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.dataset_api.download(f"{latest.model_files_path}/meta.json", tmp, overwrite=True)
+            meta = json.loads(Path(path).read_text())
+        return {**meta, "version": latest.version}
 
     def save(self, target: str, model, meta: dict) -> int:
         with tempfile.TemporaryDirectory() as tmp:
