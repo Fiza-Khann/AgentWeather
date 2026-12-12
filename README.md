@@ -2,6 +2,8 @@
 
 Agentic multi-metric weather & AQI forecasting: 10Pearls SHINE Internship, Cohort 10 (Data Science track).
 
+**Live dashboard: <https://agentweatherbyfiza.streamlit.app/>** · Final report: [docs/report.md](docs/report.md)
+
 AgentWeather forecasts **AQI, temperature, precipitation (mm + rain probability), humidity, UV index and wind
 (speed + direction)** 24 hours ahead for one city (default **Karachi**). It runs on a serverless stack:
 GitHub Actions, the Hopsworks Feature Store & Model Registry, a LangGraph agent layer and a Streamlit dashboard.
@@ -193,7 +195,8 @@ As a result, the newest run becomes readable up to about an hour after it finish
 
 ## Dashboard
 
-[app/streamlit_app.py](app/streamlit_app.py), laid out like a weather report:
+Live at **<https://agentweatherbyfiza.streamlit.app/>**. [app/streamlit_app.py](app/streamlit_app.py), laid out
+like a weather report:
 
 * **Weather report**: current conditions, active alerts with audience-specific messages, the daily news report and
   24-hour forecast charts for every metric (AQI colored by EPA band, wind direction as compass points).

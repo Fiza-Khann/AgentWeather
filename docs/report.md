@@ -1,6 +1,6 @@
 # AgentWeather: final report
 
-10Pearls SHINE Internship, Cohort 10, Data Science track. City: Karachi (24.86 N, 67.00 E). Report date: 7 Dec 2026.
+10Pearls SHINE Internship, Cohort 10, Data Science track. City: Karachi (24.86 N, 67.00 E). Report date: 12 Dec 2026.
 
 AgentWeather forecasts six metrics 24 hours ahead: AQI, temperature, precipitation (amount and rain probability),
 humidity, UV index, and wind speed and direction. An hourly job ingests data into the Hopsworks feature store
@@ -8,7 +8,8 @@ and runs a LangGraph agent layer that forecasts, issues alerts, writes a daily w
 A daily job, which drift can also trigger, retrains the models and promotes a new one only if it beats the current
 model. A Streamlit dashboard presents all of it as a weather report.
 
-Code: <https://github.com/Fiza-Khann/AgentWeather>. Detailed agent metrics: [agent_evaluation.md](agent_evaluation.md).
+Dashboard: <https://agentweatherbyfiza.streamlit.app/>. Code: <https://github.com/Fiza-Khann/AgentWeather>.
+Detailed agent metrics: [agent_evaluation.md](agent_evaluation.md).
 
 ## 1. Data sources
 
@@ -110,7 +111,7 @@ every registered model and shown on the dashboard:
 
 | Job | Schedule | What it does |
 |---|---|---|
-| `hourly.yml` | `5 * * * *` | ingest the last 9 days, fuse, impute, build features, queue the inserts into Hopsworks; then run the agent graph |
+| `hourly.yml` | :05 every hour, started by cron-job.org through the `workflow_dispatch` API (see §8) | ingest the last 9 days, fuse, impute, build features, queue the inserts into Hopsworks; then run the agent graph |
 | `training_pipeline.yml` | 02:30 UTC daily + `repository_dispatch: drift-detected` | train all families, SHAP, promotion, drift reference |
 | `ci.yml` | every push | ruff + 33 pytest tests (no network) |
 
@@ -149,7 +150,7 @@ prompt, response and error. The failed calls are the failure log.
 ## 7. Agent performance
 
 The agents went live on 6 Dec 2026, so the live logs are still small. Alert quality and drift detection were
-therefore also measured by **backtest over the 214-day test period**, using the same code the agents run
+therefore also measured by **backtest over the 215-day test period** (8 May – 10 Dec 2026), using the same code the agents run
 (`python -m pipelines.evaluate_agents`).
 
 ### 7.1 Alert quality
@@ -159,15 +160,15 @@ forecast and on the observed values for the same 24 h. A *hit* is a day both fla
 
 | Hazard | Observed hazard days | Alerts | Precision | Recall | F1 | Same level |
 |---|---|---|---|---|---|---|
-| AQI (≥ 101) | 48 | 69 | 0.65 | 0.94 | 0.77 | 0.91 |
-| Heat index (≥ 32 °C feels-like) | 188 | 187 | 0.99 | 0.98 | 0.99 | 0.89 |
-| UV (≥ 6) | 155 | 155 | 0.91 | 0.91 | 0.91 | 1.00 |
-| Humidity (≥ 90%) | 98 | 16 | 1.00 | 0.16 | 0.28 | 1.00 |
+| AQI (≥ 101) | 48 | 71 | 0.62 | 0.92 | 0.74 | 0.91 |
+| Heat index (≥ 32 °C feels-like) | 185 | 186 | 0.98 | 0.99 | 0.99 | 0.90 |
+| UV (≥ 6) | 152 | 152 | 0.91 | 0.91 | 0.91 | 1.00 |
+| Humidity (≥ 90%) | 99 | 15 | 0.93 | 0.14 | 0.25 | 0.93 |
 | Heat ≥ 40 °C, wind ≥ 39 km/h, rain ≥ 7.6 mm/h | 0 | 0 | – | – | – | – |
 
 * **Heat index and UV** alerts are reliable. When the forecast and the observation both raise an alert, they
-  agree on its severity level 89–100% of the time.
-* **AQI** alerts catch 94% of bad-air days. One in three AQI alerts is a false alarm, most of them at the
+  agree on its severity level 90–100% of the time.
+* **AQI** alerts catch 92% of bad-air days. Almost two in five AQI alerts are false alarms, most of them at the
   "unhealthy for sensitive groups" boundary (AQI ≈ 100). For a health warning, high recall at the cost of
   precision is the right trade-off.
 * **Humidity ≥ 90%** is missed on most days. Regression models predict the conditional mean, so short humid peaks
@@ -195,15 +196,15 @@ Results on the held-out period:
 
 | Metric | Retrain at | False alarms (no drift) | Detected, +0.5 SD shift | Detected, +1 SD shift |
 |---|---|---|---|---|
-| AQI | 6.87 | 0% | 2% | 18% |
-| Temperature | 2.69 | 0% | 32% | 81% |
-| Humidity | 3.10 | 0% | 1% | 54% |
+| AQI | 6.86 | 0% | 2% | 16% |
+| Temperature | 2.69 | 0% | 32% | 82% |
+| Humidity | 3.10 | 0% | 1% | 55% |
 | UV index | 0.50 | 0% | 100% | 100% |
-| Wind speed | 4.05 | 5% | 1% | 1% |
-| Precipitation (×1.5 / ×2) | 0.75 | 3% | 3% | 17% |
+| Wind speed | 4.04 | 4% | 0% | 0% |
+| Precipitation (×1.5 / ×2) | 0.75 | 2% | 2% | 16% |
 
 Notes:
-* False alarms dropped to at most 5%.
+* False alarms dropped to at most 4%.
 * The trade-off is sensitivity. Shifts are caught reliably for temperature, UV and, at 1 SD, humidity, but poorly
   for AQI, wind and precipitation.
 * The wind row is distorted by the regime change: the test period is already below the reference, so an upward
@@ -214,38 +215,75 @@ forecasts.
 
 | | AQI | Temp. | Precip. | Humidity | UV | Wind |
 |---|---|---|---|---|---|---|
-| Flagged, no drift | 10% | 7% | 13% | 17% | 18% | 0% |
-| Flagged, observations biased by 1.5× RMSE | 70% | 66% | 46% | 87% | 84% | 68% |
+| Flagged, no drift | 8% | 9% | 13% | 18% | 18% | 0% |
+| Flagged, observations biased by 1.5× RMSE | 70% | 66% | 46% | 87% | 83% | 68% |
 
 Model drift catches the shifts data drift misses, for example a sensor offset or a regime the model has not seen.
 It also fires during ordinary bad weeks. Its cost is low: a retrain promotes a new model only if it is better, and
 the 24 h cooldown limits issues to one a day. Two ways to reduce the noise would be per-metric calibration, as done
 for PSI, or requiring two consecutive flagged days.
 
-**Live.** The drift reference with calibrated thresholds went live on 7 Dec 2026, so data-drift checks only start
-now. Model-drift checks report `insufficient_data` until 48 forecasts have matured per metric. No drift events or
-retrain triggers so far.
+**Live (8–12 Dec 2026, 7 checks).** All 7 checks requested a retrain. Each request reached GitHub (HTTP 204),
+started the training workflow and opened a GitHub issue:
+* **Temperature model drift** fired on 6 of the 7 checks, with a score of 1.74–1.96 against the 1.5 threshold. This is
+  a real effect, not noise: over the last 7 days the live RMSE is 1.59 °C, about twice the 0.81 °C test RMSE (§7.4).
+  December's day-to-day swings are larger than in the summer-heavy test period.
+* **Humidity model drift** fired twice on 9 Dec (scores 1.51–1.52, just over the threshold).
+* **Humidity data drift** crossed its retrain threshold on 11 and 12 Dec (PSI 4.84 and 5.41 against 3.10): recent
+  humidity is far outside the December reference distribution.
+* **Temperature data drift** stayed at warning level (PSI 1.88–2.50 against 2.69).
+
+The 24 h retrain cooldown did not work live, because of the stuck `agent_runs` job described in §8, so retrains were
+requested on almost every check. Retraining worked as designed: new temperature models were promoted on 9 Dec (by a
+drift-triggered run) and 10 Dec (by the daily run). Temperature drift kept firing after both, so the cause is the
+season, not a stale model: the test RMSE behind the threshold comes from a mostly summer period. Comparing live
+error with the test RMSE of the same season, or giving recent weeks more weight in training, would stop the repeated
+flags.
 
 ### 7.3 LLM reliability
 
-Live (6–7 Dec 2026):
+Live (6–12 Dec 2026):
 
-| Agent | LLM attempts | Failures | Answered by the fallback model | Template fallbacks | Latency (p50) |
-|---|---|---|---|---|---|
-| Weather report | 1 | 0 | 0 | 0 | 2.7 s |
+| Agent | LLM attempts | OK | Failures | Answered by the fallback model | Template fallbacks | Latency (p50) |
+|---|---|---|---|---|---|---|
+| Alert | 3 | 0 | 3 | 0 | 3 | – |
+| Weather report | 9 | 1 | 8 | 0 | 8 | 2.7 s |
 
-The one alert raised so far (AQI, unhealthy for sensitive groups, 6 Dec) was LLM-written, and its call predates
-the current call log. No failed calls so far. Each fallback step is covered by a unit test:
+The one successful call is from the first run on 6 Dec, which ran locally with the key in `.env`. **All 11 calls from
+GitHub Actions (8–12 Dec) failed with `GROQ_API_KEY not set`**, because the secret had never been added to the
+repository (§8). The fallback chain worked as designed: no run crashed, and every alert and report was published
+from the rule-based templates, with each failure in the failure log and on the dashboard. The failure log is how the
+problem was found. The secret was added on 12 Dec 2026, and the next run's calls both
+succeeded on the primary model (alert 0.73 s, weather report 0.95 s).
+
+Each fallback step is also covered by a unit test:
 * no API key
 * the primary model failing, so the fallback model answers
 * the LLM being unavailable, so the agents use their rule-based templates
 
 ### 7.4 Live forecast skill
 
-The first matured forecasts come from a single run (6 Dec, 21 target hours). Temperature was 2.5 °C too warm and
-humidity 13 points too high: the day turned out cooler and drier than the 24 h-ahead models forecast. One forecast
-is not enough to judge skill. The dashboard's *forecast skill* panel and the model-drift check track this as the
-ledger grows.
+Matured 24 h-ahead forecasts from the ledger over 5–12 Dec 2026 (138 target hours per metric), scored against
+observations:
+
+| Metric | Live RMSE | Live MAE | Bias (forecast − observed) | Test RMSE (champion) |
+|---|---|---|---|---|
+| AQI | 10.16 | 8.92 | +5.98 | 9.58 |
+| Temperature (°C) | 1.59 | 1.24 | +0.16 | 0.81 |
+| Humidity (%) | 10.84 | 9.61 | −7.47 | 8.53 |
+| UV index | 0.24 | 0.07 | +0.06 | 0.43 |
+| Wind speed (km/h) | 2.95 | 2.39 | +0.48 | 2.76 |
+| Precipitation (mm/h) | 0.03 | 0.01 | 0.00 | 0.053 |
+
+* **AQI, wind, UV and precipitation** are about as good as in testing. UV and rain look better than the test scores only
+  because December has low UV and no rain.
+* **Temperature** error is twice the test error but almost unbiased: the models follow the average but miss the larger
+  winter day-to-day swings. This is the model drift in §7.2.
+* **Humidity** has a large negative bias: the forecasts are 7.5 points lower than the observations. This matches the
+  humidity data drift in §7.2: recent humidity lies well outside the training distribution for December.
+* **AQI** is biased high by 6 points, so AQI alerts lean toward false alarms rather than misses, as in the backtest.
+
+The dashboard's *forecast skill* panel shows these numbers live.
 
 ## 8. Issues and fixes
 
@@ -260,7 +298,9 @@ ledger grows.
 | Streamlit install broke hopsworks (protobuf 7) | dependency conflict with hopsworks 4.8 | the hopsworks 5.2 upgrade above (protobuf 6) |
 | Dashboard showed yesterday's alert as current | agent-run rows become readable only after the hourly materialization | dashboard states when the agents last ran and warns when that is more than 2 h ago |
 | Data-drift check would have retrained almost daily | textbook PSI thresholds on autocorrelated weather + wind source change | per-metric calibrated thresholds (§7.2) |
-| Scheduled GitHub runs fire irregularly (gaps of several hours) | GitHub cron is best effort and is delayed under load | the hourly job ingests the last 9 days on every run, so missed hours are back-filled; the agents use whatever data is newest |
+| The "hourly" job ran only about twice a day (8 scheduled runs in 8–12 Dec, ~12 h apart); daily training started 9–16 h late | GitHub cron is best effort and heavily throttled on small repositories | an external scheduler (cron-job.org) calls GitHub's `workflow_dispatch` API at :05 every hour with a token limited to this repository's Actions; the GitHub `schedule:` trigger was removed from `hourly.yml`. Every run still ingests the last 9 days, so any missed hour is back-filled |
+| Every LLM call from GitHub Actions failed (11 of 11, 8–12 Dec) and alerts and reports came from templates | the `GROQ_API_KEY` repository secret had never been added; locally the key came from `.env` | found through the failure log (§7.3); secret added on 12 Dec, and the next run's LLM calls succeeded |
+| 24 h retrain cooldown ignored; reports and alerts treated as new on every run | the Hopsworks materialization job for `agent_runs` hung in `INITIALIZING` from 7 Dec 13:25 UTC, and a hung execution blocks the scheduled ones, so no run state was saved and every run loaded the 6 Dec state | hung execution stopped on 12 Dec; run state is saved again from then on. The 8–12 Dec run records were not recovered, so the dashboard's alert history has a gap there; their LLM calls, drift checks and forecasts are in the other logs. Next step: check the materialization jobs' last status as part of monitoring |
 | Node 20 deprecation warnings in Actions | old action versions | upgraded to `actions/checkout@v7`, `setup-python@v7` |
 
 ## 9. Limitations and next steps
@@ -274,5 +314,7 @@ ledger grows.
   calibration to reduce noise.
 * **Upstream changes:** the 2024 → 2025 wind change shows that the provider's model updates are a drift source of
   their own. Training only on data after the change, or adding a regime indicator, would remove the bias.
-* **Scheduling:** GitHub cron is best effort. For strict hourly runs, trigger the workflow from Hopsworks jobs or an
-  external scheduler.
+* **Seasonal error baseline:** model drift compares live error with a test RMSE from a mostly summer period, so winter
+  weeks are flagged even after a retrain (§7.2). Seasonal reference errors would fix this.
+* **Pipeline health checks:** the run-state and LLM-key problems in §8 were only visible in the logs. A check at the
+  start of each run (secrets present, the last materialization job succeeded) would report them straight away.
