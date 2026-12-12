@@ -90,6 +90,19 @@ that starts a retrain and to open a GitHub issue.
 
 Run the backfill once (locally, with the key in `.env`) before the scheduled jobs start.
 
+**Hourly trigger.** GitHub's built-in cron is best effort and ran the hourly job only about twice a day, so the
+hourly workflow has no `schedule:`. An external scheduler (cron-job.org, free) starts it at :05 every hour with:
+
+```
+POST https://api.github.com/repos/<owner>/AgentWeather/actions/workflows/hourly.yml/dispatches
+Authorization: Bearer <fine-grained token: this repo only, Actions read & write>
+Accept: application/vnd.github+json
+Body: {"ref":"main"}
+```
+
+A `204 No Content` response means the run was queued. The daily training workflow keeps its GitHub cron; a delay of
+a few hours does not matter there.
+
 ## Data & design decisions
 
 **Sources.** Open-Meteo weather models (forecast API live, historical-forecast API for the backfill, so training and serving
