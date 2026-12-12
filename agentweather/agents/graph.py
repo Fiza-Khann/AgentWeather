@@ -41,9 +41,7 @@ def make_health_node(store):
         report = run_checks(store, state["context"], previous, now)
         last = previous.get("last_health_alert_at")
         cooling = bool(last) and now - pd.Timestamp(last) < HEALTH_ALERT_COOLDOWN
-        if report["status"] != "ok" and not cooling and notify.open_issue_exists("health"):
-            report["team_alert"] = ["github_issue:already open"]
-        elif report["status"] != "ok" and not cooling:
+        if report["status"] != "ok" and not cooling:  # comments on the open `health` issue if there is one
             lines = [f"- {c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"]]
             report["team_alert"] = notify.alert_team(
                 f"[AgentWeather] Pipeline health degraded in {config.CITY}",

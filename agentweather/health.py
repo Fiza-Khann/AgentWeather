@@ -8,8 +8,9 @@ Each check found a real failure that had only been visible in the logs, days lat
 * run state: as a result every run loaded a five-day-old "previous" state (no retrain cooldown, repeated alerts);
 * data freshness: the newest observation must be recent, or the forecasts are stale.
 
-The checks only read; a failed check marks the run "degraded", is shown on the dashboard and opens one GitHub issue
-per day for the team. They never stop the forecast.
+The checks only read; a failed check marks the run "degraded", is shown on the dashboard and alerts the team at
+most once a day (a GitHub issue labelled `health`, or a comment on it while it is open). They never stop the
+forecast.
 """
 
 from __future__ import annotations

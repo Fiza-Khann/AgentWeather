@@ -305,7 +305,8 @@ with tab_agents:
             width="stretch", hide_index=True,
         )
         st.caption("Checked at the start of every run: secrets, data freshness, saved run state and the Hopsworks "
-                   "materialization jobs. A failure opens one GitHub issue (label `health`) for the team.")
+                   "materialization jobs. A failure alerts the team on GitHub (label `health`; one issue, "
+                   "later failures as comments).")
 
     st.subheader("Alerts issued")
     hist = dd.alerts_history(runs) if not runs.empty else pd.DataFrame()

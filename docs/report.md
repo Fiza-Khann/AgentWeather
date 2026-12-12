@@ -164,11 +164,11 @@ One LangGraph `StateGraph` and one shared `AgentState`:
 
 | Node | Role | LLM use | Fallback |
 |---|---|---|---|
-| Health | checks secrets, data freshness, the age of the saved run state and the Hopsworks materialization jobs; if any fails: run marked "degraded", one GitHub issue (label `health`, at most one a day and none while one is open) | none | never stops the run |
+| Health | checks secrets, data freshness, the age of the saved run state and the Hopsworks materialization jobs; if any fails: run marked "degraded", a GitHub alert (label `health`, at most one a day; a comment on the open issue if there is one) | none | never stops the run |
 | Forecast | champion models → next 24 h for all metrics, plus the upper-quantile humidity forecast; writes the forecast ledger | none | a metric with a broken model is skipped and logged; the others continue |
 | Alert | hazard rules on the forecast (the humid rule on the upper-quantile forecast, worded "may reach"); messages for the public, sensitive groups and outdoor workers | Groq, JSON schema-validated | rule-based templates |
 | Weather Report | daily news-style report at the first run after 06:00 local | Groq | template report |
-| Drift | data drift (PSI) and model drift (ledger RMSE / seasonal baseline, §7.2); on drift: `repository_dispatch` retrain + GitHub issue (24 h cooldown) | none | – |
+| Drift | data drift (PSI) and model drift (ledger RMSE / seasonal baseline, §7.2); on drift: `repository_dispatch` retrain + GitHub alert (24 h cooldown; a comment on the open `drift` issue if there is one) | none | – |
 
 Every check in the health node comes from a failure this project actually had (§8): each was visible only in the
 logs, days after it started. The first run with the health node (12 Dec 13:06 UTC) passed all checks.
@@ -270,7 +270,8 @@ UV stays at 1.0 in winter.
 Model drift now raises far fewer false alarms, above all in winter. The cost is lower sensitivity in hard months:
 the same absolute error is less alarming in February than in August, which is the intended behaviour. Model drift
 still catches shifts data drift misses, for example a sensor offset or a regime the model has not seen. A retrain
-promotes a new model only if it is better, and the 24 h cooldown limits issues to one a day.
+promotes a new model only if it is better, the 24 h cooldown limits alerts to one a day, and while a `drift` issue is
+open new events are added to it as comments.
 
 **Live (8–12 Dec 2026, 7 checks).** All 7 checks requested a retrain. Each request reached GitHub (HTTP 204),
 started the training workflow and opened a GitHub issue:
@@ -354,6 +355,7 @@ The dashboard's *forecast skill* panel shows these numbers live.
 | The "hourly" job ran only about twice a day (8 scheduled runs in 8–12 Dec, ~12 h apart); daily training started 9–16 h late | GitHub cron is best effort and heavily throttled on small repositories | an external scheduler (cron-job.org) calls GitHub's `workflow_dispatch` API at :05 every hour with a token limited to this repository's Actions; the GitHub `schedule:` trigger was removed from `hourly.yml`. Every run still ingests the last 9 days, so any missed hour is back-filled |
 | Every LLM call from GitHub Actions failed (11 of 11, 8–12 Dec) and alerts and reports came from templates | the `GROQ_API_KEY` repository secret had never been added; locally the key came from `.env` | found through the failure log (§7.3); secret added on 12 Dec, and the next run's LLM calls succeeded |
 | 24 h retrain cooldown ignored; reports and alerts treated as new on every run | the Hopsworks materialization job for `agent_runs` hung in `INITIALIZING` from 7 Dec 13:25 UTC, and a hung execution blocks the scheduled ones, so no run state was saved and every run loaded the 6 Dec state | hung execution stopped on 12 Dec; run state is saved again from then on. The 8–12 Dec run records were not recovered, so the dashboard's alert history has a gap there; their LLM calls, drift checks and forecasts are in the other logs. Next step: check the materialization jobs' last status as part of monitoring |
+| 8 drift issues opened in 5 days, all for the same winter temperature drift | the broken cooldown (row above) and one new issue per alert | while an issue with the same label (`drift`, `health`) is open, new events are added to it as comments |
 | Node 20 deprecation warnings in Actions | old action versions | upgraded to `actions/checkout@v7`, `setup-python@v7` |
 
 ## 9. Limitations and next steps

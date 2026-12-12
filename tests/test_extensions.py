@@ -143,3 +143,40 @@ def test_graph_records_degraded_health_and_alerts_once(setup, monkeypatch, tmp_p
     assert saved["health"]["status"] == "degraded" and saved["last_health_alert_at"] and saved["run_at"]
     run_agents(store, registry, context, llm=LLMClient("y", api_key="test", session=FakeSession()))
     assert sent.count("health") == 1                              # 24 h cooldown: no second issue
+
+
+# --- team alerts: one open issue per label ---------------------------------------------------------
+
+
+class FakeGitHub:
+    def __init__(self, open_issues):
+        self.open_issues, self.posts = open_issues, []
+
+    def get(self, url, params=None, **kw):
+        found = [{"number": n} for n, label in self.open_issues if label == params["labels"]]
+        return type("R", (), {"status_code": 200, "json": lambda self: found})()
+
+    def post(self, url, json=None, **kw):
+        self.posts.append((url.split("/repos/owner/repo/")[1], json))
+        return type("R", (), {"status_code": 201})()
+
+
+@pytest.mark.parametrize("open_issues, expected_path, expected_sent", [
+    ([], "issues", "github_issue:ok"),                                    # nothing open: new issue
+    ([(8, "drift")], "issues/8/comments", "github_comment:#8:ok"),         # open drift issue: comment on it
+    ([(9, "health")], "issues", "github_issue:ok"),                       # another label does not count
+])
+def test_alert_team_comments_on_the_open_issue(monkeypatch, open_issues, expected_path, expected_sent):
+    from agentweather import notify
+
+    gh = FakeGitHub(open_issues)
+    monkeypatch.setattr(notify.requests, "get", gh.get)
+    monkeypatch.setattr(notify.requests, "post", gh.post)
+    monkeypatch.setattr(notify.config, "GITHUB_TOKEN", "t")
+    monkeypatch.setattr(notify.config, "GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(notify.config, "DISCORD_WEBHOOK_URL", None)
+    sent = notify.alert_team("Drift", "details", label="drift")
+    assert sent == [expected_sent]
+    path, payload = gh.posts[0]
+    assert path == expected_path
+    assert ("labels" in payload) == (expected_path == "issues")

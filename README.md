@@ -94,7 +94,8 @@ pytest -q
 | Variable (optional) | `CITY_NAME`, `CITY_LAT`, `CITY_LON` | change the city |
 
 `GITHUB_TOKEN` is provided by Actions. The hourly workflow uses it to send the `drift-detected` repository_dispatch
-that starts a retrain and to open a GitHub issue.
+that starts a retrain and to alert the team: a GitHub issue per label (`drift`, `health`), with later events added
+as comments while it is open.
 
 Run the backfill once (locally, with the key in `.env`) before the scheduled jobs start.
 
