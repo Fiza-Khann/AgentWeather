@@ -18,6 +18,9 @@ class AgentState(TypedDict, total=False):
     context: pd.DataFrame         # latest feature rows (>= 8 days, hourly), the same rows the ingestion just stored
     previous: dict[str, Any]      # state persisted by the previous run (active alerts, last report, last retrain)
 
+    # health check (first node)
+    health: dict                  # status ok | degraded, every check with its detail, team alert if sent
+
     # Forecast Agent
     base_time: pd.Timestamp       # newest observed hour
     forecast: pd.DataFrame        # index: target hour (next 24 h); one column per metric

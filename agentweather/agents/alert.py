@@ -29,7 +29,8 @@ SYSTEM = (
 def _prompt(hazards: list[dict]) -> str:
     facts = [{"key": h["key"], "metric": h["metric"], "level": h["level"], "threshold": h["threshold"],
               "peak_value": h["peak_value"], "peak_time_local": _local(h["peak_time"]),
-              "from_local": _local(h["start_time"]), "until_local": _local(h["end_time"]), "hours": h["hours"]}
+              "from_local": _local(h["start_time"]), "until_local": _local(h["end_time"]), "hours": h["hours"],
+              "basis": h.get("basis", "forecast")}
              for h in hazards]
     return (
         f"City: {config.CITY}. Forecast hazards for the next 24 hours (local time, {config.LOCAL_TIMEZONE}):\n"
@@ -39,6 +40,8 @@ def _prompt(hazards: list[dict]) -> str:
         "- sensitive_groups: advice for children, older adults, pregnant women and people with heart or lung "
         "conditions;\n"
         "- outdoor_workers: concrete advice for people working outdoors (timing, breaks, protection).\n"
+        'A hazard with basis "upper_quantile" comes from a high-percentile forecast: say the level may be reached, '
+        "not that it will be.\n"
         'Return JSON: {"<key>": {"public": "...", "sensitive_groups": "...", "outdoor_workers": "..."}, ...}'
     )
 
@@ -90,4 +93,4 @@ def make_alert_node(llm):
 def _as_hazard(h: dict):
     from ..hazards import Hazard
 
-    return Hazard(**{k: h[k] for k in Hazard.__dataclass_fields__})
+    return Hazard(**{k: h[k] for k in Hazard.__dataclass_fields__ if k in h})

@@ -38,6 +38,10 @@ log = logging.getLogger(__name__)
 # Regression targets. Wind direction is predicted through its u/v components.
 REGRESSION_TARGETS = ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed", "wind_u", "wind_v"]
 CLASSIFICATION_TARGETS = ["rain"]
+# Upper-quantile models: target name -> metric they forecast. Used by the Alert Agent for peak hazards that a
+# mean regressor smooths away (short humid spells); the quantile is chosen on validation alert F1.
+QUANTILE_TARGETS = {"humidity_upper": "humidity"}
+QUANTILE_GRID = (0.75, 0.8, 0.85, 0.9)
 NON_NEGATIVE = {"aqi", "precipitation", "uv_index", "wind_speed", "humidity"}
 MODEL_FORMAT = 2  # bump when the saved forecaster interface changes
 
@@ -78,6 +82,32 @@ class TabularForecaster:
         if self.classification:
             return self.estimator.predict_proba(X)[:, 1]
         return postprocess(self.estimator.predict(X), target)
+
+
+class QuantileForecaster(TabularForecaster):
+    """Gradient boosting with pinball loss: the ``quantile``-th percentile of ``metric`` 24 h ahead.
+
+    A mean model under-forecasts short peaks; the upper quantile is what the Alert Agent should test against a
+    hazard threshold when missing a hazard is worse than a false alarm.
+    """
+
+    def __init__(self, metric: str, quantile: float):
+        super().__init__(HistGradientBoostingRegressor(loss="quantile", quantile=quantile, max_iter=300,
+                                                       learning_rate=0.05, random_state=42))
+        self.metric, self.quantile = metric, quantile
+
+    def fit(self, frame, features, target):
+        self.features = list(features)
+        self.estimator.fit(frame[self.features], frame[f"target_{self.metric}"])
+        return self
+
+    def predict(self, frame, target):
+        return postprocess(self.estimator.predict(frame[self.features]), self.metric)
+
+
+def pinball_loss(y_true, y_pred, quantile: float) -> float:
+    diff = np.asarray(y_true) - np.asarray(y_pred)
+    return float(np.mean(np.maximum(quantile * diff, (quantile - 1) * diff)))
 
 
 # --- statistical ---------------------------------------------------------------------------------

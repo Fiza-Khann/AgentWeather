@@ -83,6 +83,9 @@ def hopsworks_login():
     return _project
 
 
+STUCK_AFTER = pd.Timedelta(hours=2)  # a materialization run older than this and unfinished is stuck
+
+
 class HopsworksStore:
     def __init__(self):
         self.project = hopsworks_login()
@@ -139,6 +142,34 @@ class HopsworksStore:
             self._scheduled.add(fg.name)
         except Exception as e:  # noqa: BLE001 - never fail a pipeline because of scheduling
             log.warning("Could not schedule materialization for %s: %s", fg.name, e)
+
+    def materialization_status(self, names: list[str], stuck_after: pd.Timedelta = STUCK_AFTER,
+                               version: int = config.FG_VERSION) -> list[dict]:
+        """Read-only check of each group's offline materialization job: is its newest execution stuck (not
+        finished long after submission, which blocks every later scheduled run) or failed?"""
+        final = {"FINISHED", "FAILED", "KILLED", "KILLED_BY_USER", "FRAMEWORK_FAILURE", "APP_MAYBE_FINISHED"}
+        out, now = [], pd.Timestamp.now(tz="UTC")
+        for name in names:
+            try:
+                executions = self.fs.get_feature_group(name, version=version).materialization_job.get_executions()
+            except Exception as e:  # noqa: BLE001
+                out.append({"check": f"materialization:{name}", "ok": False, "detail": f"cannot read job: {e}"[:200]})
+                continue
+            if not executions:
+                out.append({"check": f"materialization:{name}", "ok": True, "detail": "no executions yet"})
+                continue
+            newest = max(executions, key=lambda e: pd.Timestamp(e.submission_time))
+            submitted = pd.Timestamp(newest.submission_time)
+            submitted = submitted.tz_localize("UTC") if submitted.tzinfo is None else submitted.tz_convert("UTC")
+            state, status = str(newest.state).upper(), str(newest.final_status).upper()
+            if state not in final and now - submitted > stuck_after:
+                ok, detail = False, f"stuck in {state} since {submitted:%Y-%m-%d %H:%M} UTC"
+            elif status == "FAILED" or state in {"FAILED", "FRAMEWORK_FAILURE"}:
+                ok, detail = False, f"last run failed ({submitted:%Y-%m-%d %H:%M} UTC)"
+            else:
+                ok, detail = True, f"{state.lower()} ({submitted:%Y-%m-%d %H:%M} UTC)"
+            out.append({"check": f"materialization:{name}", "ok": ok, "detail": detail})
+        return out
 
     def read(self, name: str, version: int = config.FG_VERSION) -> pd.DataFrame:
         return self.fs.get_feature_group(name, version=version).read()

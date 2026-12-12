@@ -13,7 +13,7 @@ from .eda import METRICS
 FORECAST_METRICS = ["aqi", "temperature", "precipitation", "rain_probability", "humidity", "uv_index",
                     "wind_speed", "wind_direction"]
 MODEL_TARGETS = ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed", "wind_u",
-                 "wind_v", "rain"]
+                 "wind_v", "rain", "humidity_upper"]
 EDA_COLUMNS = ["timestamp"] + list(METRICS) + ["wind_direction", "pm2_5", "pm10", "no2", "o3", "co", "so2",
                                                 "pressure", "cloud_cover", "dew_point"]
 

@@ -1,8 +1,10 @@
 """The LangGraph graph: one graph, one shared state, every decision logged.
 
-    START -> forecast -> alert -> (report?) -> drift -> log -> END
+    START -> health -> forecast -> alert -> (report?) -> drift -> log -> END
 
-The Weather Report Agent only runs when a report is due (daily, or after a new alert).
+The health node checks secrets, data freshness, saved run state and the Hopsworks materialization jobs
+(``agentweather.health``); it never stops the run. The Weather Report Agent only runs when a report is due
+(daily, or after a new alert).
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ from functools import lru_cache
 import pandas as pd
 from langgraph.graph import END, START, StateGraph
 
+from .. import config, notify
+from ..health import run_checks
 from ..llm import LLMClient
 from .alert import make_alert_node
 from .drift_agent import make_drift_node
@@ -24,7 +28,32 @@ from .state import AgentState
 
 log = logging.getLogger(__name__)
 MODEL_TARGETS = ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed",
-                 "wind_u", "wind_v", "rain"]
+                 "wind_u", "wind_v", "rain", "humidity_upper"]
+
+
+HEALTH_ALERT_COOLDOWN = pd.Timedelta(hours=24)
+
+
+def make_health_node(store):
+    def health(state: dict) -> dict:
+        now = pd.Timestamp(state["run_at"])
+        previous = state.get("previous") or {}
+        report = run_checks(store, state["context"], previous, now)
+        last = previous.get("last_health_alert_at")
+        cooling = bool(last) and now - pd.Timestamp(last) < HEALTH_ALERT_COOLDOWN
+        if report["status"] != "ok" and not cooling and notify.open_issue_exists("health"):
+            report["team_alert"] = ["github_issue:already open"]
+        elif report["status"] != "ok" and not cooling:
+            lines = [f"- {c['check']}: {c['detail']}" for c in report["checks"] if not c["ok"]]
+            report["team_alert"] = notify.alert_team(
+                f"[AgentWeather] Pipeline health degraded in {config.CITY}",
+                "The health check at the start of the agent run found:\n" + "\n".join(lines)
+                + f"\n\nRun: {state['run_id']} at {now}. The forecast still ran.", label="health")
+            report["alerted_at"] = str(now)
+        log.info("Health: %s%s", report["status"], f" ({', '.join(report['failed'])})" if report["failed"] else "")
+        return {"health": report}
+
+    return health
 
 
 def build_graph(store, registry, llm: LLMClient, materialize_logs: bool = False):
@@ -41,12 +70,14 @@ def build_graph(store, registry, llm: LLMClient, materialize_logs: bool = False)
         return {}
 
     g = StateGraph(AgentState)
+    g.add_node("health", make_health_node(store))
     g.add_node("forecast", make_forecast_node(load_champions))
     g.add_node("alert", make_alert_node(llm))
     g.add_node("weather_report", make_report_node(llm))
     g.add_node("drift", make_drift_node(store, load_reference))
     g.add_node("log", log_node)
-    g.add_edge(START, "forecast")
+    g.add_edge(START, "health")
+    g.add_edge("health", "forecast")
     g.add_edge("forecast", "alert")
     g.add_conditional_edges("alert", lambda s: "weather_report" if report_due(s) else "drift",
                             {"weather_report": "weather_report", "drift": "drift"})

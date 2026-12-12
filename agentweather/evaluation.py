@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from . import config, hazards
-from .drift import data_drift, model_drift, rolling_windows
+from .drift import data_drift, model_drift, rolling_windows, seasonal_factor
 from .features import wind_direction_from_uv
 
 HAZARD_METRICS = ["aqi", "temperature", "heat_index", "uv_index", "wind_speed", "precipitation", "humidity"]
@@ -33,6 +33,8 @@ def forecast_frame(df: pd.DataFrame, champions: dict) -> pd.DataFrame:
             out[target] = model.predict(df, target)
     if {"wind_u", "wind_v"} <= set(out):
         out["wind_direction"] = wind_direction_from_uv(out["wind_u"].to_numpy(), out["wind_v"].to_numpy())
+    if {"humidity", "humidity_upper"} <= set(out):  # same rule as the Forecast Agent
+        out["humidity_upper"] = np.maximum(out["humidity_upper"], out["humidity"])
     return out
 
 
@@ -114,9 +116,11 @@ def drift_rates(psi_frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def model_drift_backtest(df: pd.DataFrame, forecast: pd.DataFrame, champions: dict, bias_rmse: float = 0.0,
-                         window_hours: int = config.DRIFT_WINDOW_HOURS, step_hours: int = 24) -> pd.DataFrame:
+                         window_hours: int = config.DRIFT_WINDOW_HOURS, step_hours: int = 24,
+                         reference: dict | None = None) -> pd.DataFrame:
     """Share of rolling windows where the Drift Agent would flag model drift; ``bias_rmse`` adds a bias of that many
-    test RMSEs to the observations (e.g. a sensor offset or a regime change the model has not seen)."""
+    test RMSEs to the observations (e.g. a sensor offset or a regime change the model has not seen).
+    With ``reference`` (the drift reference) the baseline is scaled by the seasonal factor, as the Drift Agent does."""
     observed = observed_frame(df)
     rows = []
     for metric in DRIFT_METRICS:
@@ -126,8 +130,12 @@ def model_drift_backtest(df: pd.DataFrame, forecast: pd.DataFrame, champions: di
         base = (meta.get("test_metrics") or {}).get("rmse")
         pairs = pd.DataFrame({"forecast": forecast[metric], "actual": observed[metric] + bias_rmse * (base or 0)})
         ts = pd.Series(pairs.index, index=pairs.index)
-        scores = [r["score"] for m in rolling_windows(ts, window_hours, step_hours)
-                  if (r := model_drift(pairs[m.to_numpy()], base))]
+        months = ts.dt.tz_convert(config.LOCAL_TIMEZONE).dt.month
+        scores = []
+        for m in rolling_windows(ts, window_hours, step_hours):
+            factor = seasonal_factor((reference or {}).get(metric), int(months[m].mode().iloc[0])) if reference else 1.0
+            if r := model_drift(pairs[m.to_numpy()], base, factor):
+                scores.append(r["score"])
         if scores:
             s = np.asarray(scores)
             rows.append({"metric": metric, "windows": len(s), "median ratio": float(np.median(s)),

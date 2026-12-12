@@ -28,15 +28,29 @@ def _github(path: str, payload: dict) -> tuple[bool, str]:
         return False, str(e)
 
 
+def open_issue_exists(label: str) -> bool:
+    """True if an open issue with ``label`` exists (False when it cannot be checked)."""
+    if not (config.GITHUB_TOKEN and config.GITHUB_REPOSITORY):
+        return False
+    try:
+        r = requests.get(f"https://api.github.com/repos/{config.GITHUB_REPOSITORY}/issues",
+                         params={"labels": label, "state": "open", "per_page": 1}, timeout=30,
+                         headers={"Authorization": f"Bearer {config.GITHUB_TOKEN}",
+                                  "Accept": "application/vnd.github+json"})
+        return r.status_code == 200 and bool(r.json())
+    except (requests.RequestException, ValueError):
+        return False
+
+
 def trigger_retrain(reason: dict) -> tuple[bool, str]:
     ok, msg = _github("dispatches", {"event_type": "drift-detected", "client_payload": reason})
     log.info("Retrain trigger: %s (%s)", ok, msg)
     return ok, msg
 
 
-def alert_team(title: str, body: str) -> list[str]:
+def alert_team(title: str, body: str, label: str = "drift") -> list[str]:
     sent = []
-    ok, msg = _github("issues", {"title": title, "body": body, "labels": ["drift"]})
+    ok, msg = _github("issues", {"title": title, "body": body, "labels": [label]})
     sent.append(f"github_issue:{'ok' if ok else msg}")
     if config.DISCORD_WEBHOOK_URL:
         try:

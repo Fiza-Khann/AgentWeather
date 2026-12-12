@@ -1,7 +1,8 @@
 """Drift Agent: data drift + model drift checks; alerts the team and triggers retraining.
 
 * Data drift: PSI of the last 7 days of each observed metric against the same-month training distribution.
-* Model drift: RMSE of matured ledger forecasts (last 7 days) / the champion's test RMSE.
+* Model drift: RMSE of matured ledger forecasts (last 7 days) / the champion's test RMSE scaled to the season
+  (``drift.seasonal_factor``, stored with the drift reference).
 * Action: score >= retrain threshold -> alert the team + trigger a training run (at most once per
   RETRAIN_COOLDOWN_HOURS); data PSI >= warn threshold -> logged as a warning.
 """
@@ -13,7 +14,7 @@ import logging
 import pandas as pd
 
 from .. import config, notify
-from ..drift import data_drift, model_drift
+from ..drift import data_drift, model_drift, seasonal_factor
 
 log = logging.getLogger(__name__)
 DRIFT_METRICS = ["aqi", "temperature", "precipitation", "humidity", "uv_index", "wind_speed"]
@@ -53,13 +54,15 @@ def make_drift_node(store, load_reference):
             ledger = pd.DataFrame()
         ledger = pd.concat([ledger, pd.DataFrame(state.get("ledger_rows", []))], ignore_index=True)
 
+        month = int(local_time.dt.month.mode().iloc[0]) if len(local_time) else int(now.month)
         rows = []
         for metric in DRIFT_METRICS:
             checks = []
             if metric in reference:
                 checks.append(("data", data_drift(window[metric], local_time, reference[metric])))
             baseline = ((state.get("model_meta") or {}).get(metric) or {}).get("test_metrics", {}).get("rmse")
-            checks.append(("model", model_drift(matured_pairs(ledger, ctx, metric, since), baseline)))
+            factor = seasonal_factor(reference.get(metric), month)
+            checks.append(("model", model_drift(matured_pairs(ledger, ctx, metric, since), baseline, factor)))
             for drift_type, res in checks:
                 if res is None:
                     rows.append({"metric": metric, "drift_type": drift_type, "score": float("nan"),

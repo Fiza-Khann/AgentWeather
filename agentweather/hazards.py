@@ -3,6 +3,10 @@
 A hazard is raised when the 24 h forecast trajectory of a metric reaches a level in
 ``config.HAZARD_THRESHOLDS``. Extra rules: cold (temperature <= COLD_THRESHOLD_C), low humidity, and the
 NWS heat index, which combines temperature and humidity (what heat feels like to the body).
+
+Peak hazards that a mean forecast smooths away use an upper-quantile forecast when one is available
+(``UPPER_SERIES``: the "very humid" rule tests ``humidity_upper``). Such hazards carry ``basis="upper_quantile"``
+so the messages can say the level *may* be reached.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ SEVERITY = {  # used to sort and to compare levels
 }
 HEAT_INDEX_LEVELS = [("extreme_danger", 54), ("danger", 41), ("extreme_caution", 32)]
 LOW_HUMIDITY = 20.0
+UPPER_SERIES = {"humidity": "humidity_upper"}  # metric -> column with its upper-quantile forecast
 
 
 @dataclass
@@ -35,6 +40,7 @@ class Hazard:
     start_time: str
     end_time: str
     hours: int
+    basis: str = "forecast"  # forecast | upper_quantile
 
     @property
     def key(self) -> str:
@@ -55,11 +61,13 @@ def heat_index_c(temp_c, rh):
     return (hi - 32) * 5 / 9
 
 
-def _hazard(metric, level, threshold, values: pd.Series, mask: pd.Series, lowest=False) -> Hazard:
+def _hazard(metric, level, threshold, values: pd.Series, mask: pd.Series, lowest=False,
+            basis: str = "forecast") -> Hazard:
     hit = values[mask]
     peak_t = hit.idxmin() if lowest else hit.idxmax()
     return Hazard(metric, level, SEVERITY[level], float(threshold), round(float(hit.loc[peak_t]), 2),
-                  peak_t.isoformat(), hit.index.min().isoformat(), hit.index.max().isoformat(), int(mask.sum()))
+                  peak_t.isoformat(), hit.index.min().isoformat(), hit.index.max().isoformat(), int(mask.sum()),
+                  basis)
 
 
 def detect(forecast: pd.DataFrame) -> list[Hazard]:
@@ -69,12 +77,15 @@ def detect(forecast: pd.DataFrame) -> list[Hazard]:
     """
     found: list[Hazard] = []
     for metric, levels in config.HAZARD_THRESHOLDS.items():
-        if metric not in forecast:
+        upper = UPPER_SERIES.get(metric)
+        column, basis = (upper, "upper_quantile") if upper in forecast else (metric, "forecast")
+        if column not in forecast:
             continue
+        series = forecast[column].dropna()
         for level, lo in levels:  # ordered most -> least severe
-            mask = forecast[metric] >= lo
+            mask = series >= lo
             if mask.any():
-                found.append(_hazard(metric, level, lo, forecast[metric], mask))
+                found.append(_hazard(metric, level, lo, series, mask, basis=basis))
                 break
     if "temperature" in forecast:
         cold = forecast["temperature"] <= config.COLD_THRESHOLD_C
@@ -125,6 +136,7 @@ _ADVICE = {
 def template_messages(h: Hazard) -> dict[str, str]:
     public, sensitive, workers = _ADVICE.get(h.metric, _ADVICE["humidity"])
     peak = pd.Timestamp(h.peak_time).tz_convert(config.LOCAL_TIMEZONE).strftime("%a %H:%M")
-    head = f"{h.level.replace('_', ' ').title()} {h.metric.replace('_', ' ')}: peak {h.peak_value:g} around {peak}."
+    verb = "may reach" if h.basis == "upper_quantile" else "peak"
+    head = f"{h.level.replace('_', ' ').title()} {h.metric.replace('_', ' ')}: {verb} {h.peak_value:g} around {peak}."
     return {"public": f"{head} {public}", "sensitive_groups": f"{head} {sensitive}",
             "outdoor_workers": f"{head} {workers}"}

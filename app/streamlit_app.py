@@ -42,6 +42,7 @@ LABELS = {
     "precipitation": "Precipitation (mm/h)",
     "rain_probability": "Chance of rain (%)",
     "humidity": "Humidity (%)",
+    "humidity_upper": "Humidity, likely max (%)",
     "uv_index": "UV index",
     "wind_speed": "Wind speed (km/h)",
     "wind_direction": "Wind direction (°)",
@@ -89,6 +90,16 @@ def load_logs():
 @st.cache_data(ttl=6 * 3600, show_spinner="Loading model metadata…")
 def load_metas():
     return {t: registry().load_champion_meta(t) for t in dd.MODEL_TARGETS}
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner="Loading explanations…")
+def load_artifact(name: str):
+    """Training artifacts saved in the registry: ``explanations`` (SHAP + LIME) and ``drift_reference``."""
+    try:
+        model, _ = registry().load_champion(name)
+        return model
+    except Exception:  # noqa: BLE001 - older deployments have no such artifact yet
+        return None
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner="Loading the history for EDA (first load takes a minute)…")
@@ -153,9 +164,10 @@ with tab_report:
         for a in alerts:
             sev = LEVEL_COLOUR.get(a["severity"], "#888")
             peak = local(a["peak_time"]).strftime("%a %H:%M")
+            verb = "may reach" if a.get("basis") == "upper_quantile" else "peak"
             title = (
                 f"{a['metric'].replace('_', ' ').upper()} · {a['level'].replace('_', ' ')} · "
-                f"peak {a['peak_value']:g} at {peak}"
+                f"{verb} {a['peak_value']:g} at {peak}"
             )
             st.markdown(
                 f"<div style='border-left:6px solid {sev};padding:6px 12px;background:rgba(0,0,0,0.03);"
@@ -213,8 +225,13 @@ with tab_report:
                     )
             else:
                 fig.add_scatter(x=fc.index, y=y, name="forecast", mode="lines+markers", line={"color": "#1d3f72"})
+            peak = y
+            if m == "humidity" and "humidity_upper" in fc:
+                fig.add_scatter(x=fc.index, y=fc["humidity_upper"], name="likely max (upper quantile)",
+                                mode="lines", line={"color": "#3b6fb6", "dash": "dot"})
+                peak = fc["humidity_upper"]
             lowest = min((lo for _, lo in thresholds.get(m, [])), default=None)
-            if lowest is not None and y.max() >= 0.7 * lowest:
+            if lowest is not None and peak.max() >= 0.7 * lowest:
                 fig.add_hline(
                     y=lowest,
                     line_dash="dash",
@@ -223,7 +240,8 @@ with tab_report:
                     annotation_position="top left",
                 )
             fig.update_layout(
-                title=LABELS[m], height=260, margin={"l": 10, "r": 10, "t": 40, "b": 10}, showlegend=False
+                title=LABELS[m] + (" · dotted: likely max" if m == "humidity" and "humidity_upper" in fc else ""),
+                height=260, margin={"l": 10, "r": 10, "t": 40, "b": 10}, showlegend=False,
             )
             cols[i % 2].plotly_chart(fig, width="stretch")
 
@@ -270,6 +288,24 @@ with tab_agents:
         delta_color="inverse",
     )
     k[3].metric("Drift events (retrain level)", int(drift["drifted"].sum()) if not drift.empty else 0)
+
+    st.subheader("System health")
+    state = json.loads(runs.iloc[-1]["state_json"]) if not runs.empty else {}
+    health = state.get("health")
+    if not health:
+        st.info("No health check recorded yet (added on 12 Dec 2026; shown after the next run is materialized).")
+    else:
+        checked = local(health["checked_at"]).strftime("%a %d %b %H:%M")
+        if health["status"] == "ok":
+            st.success(f"All {len(health['checks'])} checks passed at {checked}.")
+        else:
+            st.error(f"Degraded at {checked}: {', '.join(health['failed'])}. The forecast still ran.")
+        st.dataframe(
+            pd.DataFrame(health["checks"]).assign(ok=lambda d: d["ok"].map({True: "✅", False: "❌"})),
+            width="stretch", hide_index=True,
+        )
+        st.caption("Checked at the start of every run: secrets, data freshness, saved run state and the Hopsworks "
+                   "materialization jobs. A failure opens one GitHub issue (label `health`) for the team.")
 
     st.subheader("Alerts issued")
     hist = dd.alerts_history(runs) if not runs.empty else pd.DataFrame()
@@ -341,6 +377,15 @@ with tab_agents:
             ].head(60),
             width="stretch",
         )
+    reference = load_artifact("drift_reference") or {}
+    factors = {m: r.get("seasonal_factor") for m, r in reference.items()
+               if isinstance(r, dict) and r.get("seasonal_factor")}
+    if factors:
+        st.markdown("**Seasonal model-drift baseline**: test RMSE × factor for the month. 24 h-ahead error is larger "
+                    "in winter, so the same live error is less alarming in February than in August.")
+        tbl = pd.DataFrame(factors).sort_index()
+        tbl.index = [pd.Timestamp(2026, int(m), 1).strftime("%b") for m in tbl.index]
+        st.dataframe(tbl.T.round(2), width="stretch")
 
     st.subheader("Forecast skill in production (last 7 days)")
     skill = load_skill()
@@ -354,7 +399,8 @@ with tab_models:
     metas = load_metas()
     st.subheader("Champion models (test period, 24 h ahead)")
     st.dataframe(
-        dd.model_table({t: m for t, m in metas.items() if m and m.get("family") != "reference"}),
+        dd.model_table({t: m for t, m in metas.items()
+                        if m and m.get("family") != "reference" and t != "humidity_upper"}),
         width="stretch",
     )
     st.caption(
@@ -375,6 +421,54 @@ with tab_models:
         )
         fig.update_layout(margin={"l": 10, "r": 10, "t": 40, "b": 10}, xaxis_title="", yaxis_title="")
         cols[i % 2].plotly_chart(fig, width="stretch")
+
+    q = metas.get("humidity_upper")
+    if q and q.get("test_metrics"):
+        tm = q["test_metrics"]
+        st.subheader("Humidity peaks: upper-quantile model for the Alert Agent")
+        st.markdown(
+            f"A mean forecast smooths short humid spells away, so the *very humid* alert (≥ 90 %) is tested against "
+            f"the **{int(round(100 * q['quantile']))}th percentile** forecast instead ({q['model_type']}, "
+            f"quantile chosen on validation alert F1)."
+        )
+        c = st.columns(4)
+        gain = tm["alert_f1"] - tm["mean_model_alert_f1"]
+        c[0].metric("Alert F1 (test)", f"{tm['alert_f1']:.2f}", f"{gain:+.2f} vs mean model")
+        c[1].metric("Recall", f"{tm['alert_recall']:.0%}")
+        c[2].metric("Precision", f"{tm['alert_precision']:.0%}")
+        c[3].metric("Coverage", f"{tm['coverage']:.0%}", "share of hours at or below it", delta_color="off")
+
+    exp = load_artifact("explanations")
+    if exp and exp.get("targets"):
+        st.subheader("One forecast, two explanations: SHAP vs LIME")
+        st.caption(
+            f"Newest test hour ({local(exp['row_time']):%d %b %Y %H:%M}). SHAP: exact contribution of each feature "
+            "(TreeExplainer / linear SHAP). LIME: a linear surrogate fitted to the model around this hour, weight per "
+            "1 SD change of the feature. Agreement = overlap of their top-8 features."
+        )
+        names = list(exp["targets"])
+        t = st.selectbox("Target", names, format_func=lambda n: LABELS.get(n, n))
+        e = exp["targets"][t]
+        c = st.columns(3)
+        c[0].metric("Model", e["model"], "deployed champion" if e.get("deployed") else "best tabular model",
+                    delta_color="off")
+        c[1].metric("Top-8 overlap (Jaccard)", f"{e['agreement']['jaccard']:.2f}",
+                    "same top feature" if e["agreement"]["top1_match"] else "different top feature", delta_color="off")
+        c[2].metric("LIME surrogate fit (R²)", f"{e['lime_surrogate_r2']:.2f}")
+        c1, c2 = st.columns(2)
+        for col, title, items in [(c1, "SHAP (contribution)", list(e["shap_local"].items())),
+                                  (c2, "LIME (weight per 1 SD)", [tuple(r) for r in e["lime_rules"]])]:
+            s = pd.Series(dict(items)).iloc[::-1]
+            fig = px.bar(x=s.values, y=s.index, orientation="h", height=330, title=title,
+                         color=s.values > 0, color_discrete_map={True: "#d0021b", False: "#3b6fb6"})
+            fig.update_layout(margin={"l": 10, "r": 10, "t": 40, "b": 10}, xaxis_title="", yaxis_title="",
+                              showlegend=False)
+            col.plotly_chart(fig, width="stretch")
+        agree = pd.DataFrame([{"target": LABELS.get(n, n), "model": v["model"],
+                               "top-8 overlap": v["agreement"]["jaccard"],
+                               "same top feature": v["agreement"]["top1_match"],
+                               "LIME R²": v["lime_surrogate_r2"]} for n, v in exp["targets"].items()])
+        st.dataframe(agree.round(2), width="stretch", hide_index=True)
 
 # ===== EDA ========================================================================================
 with tab_eda:

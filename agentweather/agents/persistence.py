@@ -51,6 +51,9 @@ def run_record(state: dict, calls: list[dict]) -> pd.DataFrame:
         "last_report_at": report.get("written_at") or previous.get("last_report_at"),
         "last_retrain_at": retrain.get("triggered_at") or previous.get("last_retrain_at"),
         "base_time": str(state.get("base_time")),
+        "run_at": str(state["run_at"]),
+        "health": state.get("health"),
+        "last_health_alert_at": (state.get("health") or {}).get("alerted_at") or previous.get("last_health_alert_at"),
     }
     return pd.DataFrame([{
         "run_id": state["run_id"], "run_at": state["run_at"], "city": config.CITY, "mode": state.get("mode", ""),

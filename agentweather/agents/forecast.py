@@ -13,12 +13,13 @@ import pandas as pd
 
 from .. import config
 from ..features import to_unix_seconds, wind_direction_from_uv
-from ..modeling import CLASSIFICATION_TARGETS, REGRESSION_TARGETS
+from ..modeling import CLASSIFICATION_TARGETS, QUANTILE_TARGETS, REGRESSION_TARGETS
 
 log = logging.getLogger(__name__)
 
-OUTPUT_METRICS = ["aqi", "temperature", "precipitation", "rain_probability", "humidity", "uv_index",
-                  "wind_speed", "wind_direction"]
+OUTPUT_METRICS = ["aqi", "temperature", "precipitation", "rain_probability", "humidity", "humidity_upper",
+                  "uv_index", "wind_speed", "wind_direction"]
+OPTIONAL_TARGETS = list(QUANTILE_TARGETS)  # used when a champion exists; no error before the first training
 
 
 def make_forecast_node(load_champions):
@@ -34,10 +35,11 @@ def make_forecast_node(load_champions):
         out = pd.DataFrame(index=target_times)
         errors, meta_out = list(state.get("errors", [])), {}
 
-        for target in REGRESSION_TARGETS + CLASSIFICATION_TARGETS:
+        for target in REGRESSION_TARGETS + CLASSIFICATION_TARGETS + OPTIONAL_TARGETS:
             model, meta = champions.get(target, (None, None))
             if model is None:
-                errors.append(f"forecast: no champion model for {target}")
+                if target not in OPTIONAL_TARGETS:
+                    errors.append(f"forecast: no champion model for {target}")
                 continue
             try:
                 out[target] = model.predict(ctx, target)[-config.HORIZON_HOURS:]
@@ -51,10 +53,12 @@ def make_forecast_node(load_champions):
             out["wind_direction"] = wind_direction_from_uv(out["wind_u"].to_numpy(), out["wind_v"].to_numpy())
         if "rain" in out:
             out["rain_probability"] = out.pop("rain")
+        if {"humidity", "humidity_upper"} <= set(out):  # a quantile below the mean forecast is not an upper bound
+            out["humidity_upper"] = np.maximum(out["humidity_upper"], out["humidity"])
         out = out[[m for m in OUTPUT_METRICS if m in out]]
 
         model_for = {m: m for m in OUTPUT_METRICS}
-        model_for.update({"rain_probability": "rain", "wind_direction": "wind_u"})
+        model_for.update({"rain_probability": "rain", "wind_direction": "wind_u", "humidity_upper": "humidity_upper"})
         rows = []
         for target_time, row in out.iterrows():
             for metric, value in row.items():

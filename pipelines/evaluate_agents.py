@@ -42,6 +42,21 @@ def markdown(df: pd.DataFrame, digits: int = 3) -> str:
     return "\n".join(lines) + "\n"
 
 
+def winter_model_drift(test, forecast, champions, reference) -> pd.DataFrame:
+    """Model-drift flags on the test period's winter windows (Nov–Mar target months, unseen by the models),
+    plain test RMSE vs seasonal baseline. No drift is injected, so every flag is a false alarm."""
+    months = (test["timestamp"] + pd.Timedelta(hours=config.HORIZON_HOURS)).dt.tz_convert(
+        config.LOCAL_TIMEZONE).dt.month
+    winter = test[months.isin([11, 12, 1, 2, 3]).to_numpy()]
+    fc = forecast.loc[evaluation.target_index(winter)]
+    plain = evaluation.model_drift_backtest(winter, fc, champions).set_index("metric")
+    seasonal = evaluation.model_drift_backtest(winter, fc, champions, reference=reference).set_index("metric")
+    if plain.empty:
+        return pd.DataFrame()
+    return pd.DataFrame({"windows": plain["windows"], "flagged (plain)": plain["flagged"],
+                         "flagged (seasonal)": seasonal["flagged"]}).reset_index()
+
+
 def run(live_days: int = 30) -> dict:
     store, registry = get_store(), get_registry()
     df = load_labeled()
@@ -55,11 +70,21 @@ def run(live_days: int = 30) -> dict:
     fc_test, obs_test = forecast.loc[test_idx], evaluation.observed_frame(test)
     events, alert_summary = evaluation.alert_backtest(fc_test, obs_test)
     log.info("Alert backtest: %d days", events["window_start"].nunique() if len(events) else 0)
+    humidity_compare = pd.DataFrame()
+    if "humidity_upper" in fc_test:  # the same rules with the mean humidity forecast only
+        _, mean_only = evaluation.alert_backtest(fc_test.drop(columns="humidity_upper"), obs_test)
+        humidity_compare = pd.concat([
+            mean_only[mean_only.metric == "humidity"].assign(metric="humidity (mean model)"),
+            alert_summary[alert_summary.metric == "humidity"].assign(metric="humidity (upper quantile)")])
 
     psi_none = evaluation.drift_rates(evaluation.psi_backtest(test, reference))
     psi_injected = {k: evaluation.drift_rates(evaluation.psi_backtest(test, reference, shift_sd=k)) for k in (0.5, 1.0)}
-    md_none = evaluation.model_drift_backtest(test, fc_test, champions)
-    md_bias = {k: evaluation.model_drift_backtest(test, fc_test, champions, bias_rmse=k) for k in (1.0, 1.5)}
+    # Model drift as the Drift Agent checks it (seasonal baseline), and with the plain test RMSE for comparison.
+    md_none = evaluation.model_drift_backtest(test, fc_test, champions, reference=reference)
+    md_plain = evaluation.model_drift_backtest(test, fc_test, champions)
+    md_bias = {k: evaluation.model_drift_backtest(test, fc_test, champions, bias_rmse=k, reference=reference)
+               for k in (1.0, 1.5)}
+    md_winter = winter_model_drift(test, forecast, champions, reference)
 
     calls, drifts = call_log(store, days=live_days), drift_log(store, days=live_days)
     llm = evaluation.llm_stats(calls)
@@ -75,14 +100,20 @@ def run(live_days: int = 30) -> dict:
         "Each day at 06:00 local the champions forecast the next 24 h. A hazard day is counted when the Alert Agent's "
         "rules fire on the forecast (alert) or on the observed values (event).\n",
         markdown(alert_summary),
+        *(["\nHumidity ≥ 90 %: the Alert Agent tests the upper-quantile forecast. The same rules on the mean "
+           "forecast only, for comparison:\n\n" + markdown(humidity_compare)] if not humidity_compare.empty else []),
         "## Data drift: PSI on rolling 7-day windows\n",
         "Thresholds are calibrated per metric on the training data (95th / 99th percentile of the PSI of its 7-day "
         f"windows, at least {config.PSI_WARN} / {config.PSI_RETRAIN}). No injected drift (false-alarm rate):\n",
         markdown(psi_none),
         *[f"\nInjected shift of {k} SD (precipitation ×{1 + k}): detection rate\n\n" + markdown(v)
           for k, v in psi_injected.items()],
-        f"\n## Model drift: live RMSE / test RMSE ≥ {config.MODEL_DRIFT_RATIO} on rolling 7-day windows\n",
-        "No injected drift:\n", markdown(md_none),
+        f"\n## Model drift: live RMSE / seasonal baseline ≥ {config.MODEL_DRIFT_RATIO} on rolling 7-day windows\n",
+        "Baseline = test RMSE × the month's seasonal factor (naive-forecast difficulty of the month, at least 1).\n",
+        "No injected drift, seasonal baseline (as the Drift Agent checks):\n", markdown(md_none),
+        "\nNo injected drift, plain test RMSE (before the seasonal baseline):\n", markdown(md_plain),
+        "\nWinter windows of the test period (Nov–Dec, unseen by the models; every flag is a false alarm), "
+        "plain vs seasonal baseline:\n", markdown(md_winter),
         *[f"\nObservations biased by {k}× test RMSE: detection rate\n\n" + markdown(v) for k, v in md_bias.items()],
         "\n## LLM calls (live agent call log)\n", markdown(llm, 1),
         f"\nTotal calls: {len(calls)}, failed calls: {len(failures)}.\n",
@@ -94,6 +125,9 @@ def run(live_days: int = 30) -> dict:
     result = {"period": period, "alerts": alert_summary.to_dict("records"), "psi_no_drift": psi_none.to_dict("records"),
               "psi_injected": {str(k): v.to_dict("records") for k, v in psi_injected.items()},
               "model_drift_no_drift": md_none.to_dict("records"),
+              "model_drift_no_drift_plain": md_plain.to_dict("records"),
+              "model_drift_winter": md_winter.to_dict("records"),
+              "humidity_alerts": humidity_compare.to_dict("records"),
               "model_drift_bias": {str(k): v.to_dict("records") for k, v in md_bias.items()},
               "llm": llm.to_dict("records"), "n_calls": len(calls), "n_failed_calls": len(failures),
               "n_drift_events": len(drift_events)}
