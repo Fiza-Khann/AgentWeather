@@ -26,6 +26,11 @@ Open-Meteo CAMS AQ ─┴─> Feature pipeline (hourly) ─> Hopsworks Feature S
 - [x] **M3 · Logs in the feature store**: forecast ledger, agent call/failure log, drift log
 - [x] **M4 · Streamlit dashboard** ([app/streamlit_app.py](app/streamlit_app.py), Streamlit Community Cloud)
 - [x] **M5 · Final report** ([docs/report.md](docs/report.md)) and agent evaluation ([docs/agent_evaluation.md](docs/agent_evaluation.md))
+- [x] **M6 · Extensions**
+  - upper-quantile humidity model for alerts: alert F1 0.25 → 0.64 on the test period
+  - seasonal model-drift baseline: winter false alarms, e.g. humidity 65% → 0%
+  - LIME next to SHAP, with their agreement measured
+  - health check at the start of every agent run
 
 ## Project layout
 
@@ -36,7 +41,8 @@ agentweather/        library code
   features.py        imputation, time/derived features, 24h targets
   store.py           Hopsworks feature store, local Parquet fallback
   modeling.py        forecasters (SARIMAX, Ridge/RF/HistGBM, LSTM), time split, metrics
-  explain.py         SHAP (tree + exact linear) global and per-forecast explanations
+  explain.py         SHAP (tree + exact linear) and LIME explanations, SHAP/LIME agreement
+  health.py          pipeline health checks (secrets, freshness, run state, materialization jobs)
   eda.py             EDA tables and plots (notebook + dashboard)
   registry.py        Hopsworks model registry, local fallback
   hazards.py         hazard thresholds (EPA AQI, WHO UV, PMD heat, Beaufort wind, AMS rain) and detection
@@ -134,6 +140,8 @@ components. Rain probability is a classifier on `precip > 0.1 mm`. The newest 24
 
 **Explainability.** SHAP values (TreeExplainer for trees, exact linear SHAP for Ridge/Logistic) on 500 test rows.
 The top features are stored in each registered model's metadata, and charts go to `reports/shap/`.
+Each training run also explains the deployed models' newest test forecast with SHAP **and** LIME (sampled around
+the forecast hour) and stores both, with their top-feature overlap, as the `explanations` registry artifact.
 
 **Evaluation.** Chronological train/val/test (70/15/15) with a 24 h purge between parts. RMSE, MAE and R² against
 a naive persistence baseline (value 24 h before the target time).
@@ -202,7 +210,9 @@ like a weather report:
   24-hour forecast charts for every metric (AQI colored by EPA band, wind direction as compass points).
 * **Agent activity**: alert history, LLM calls (latency, fallbacks, failures), drift events, and forecast skill
   (live RMSE from the ledger).
-* **Models & explanations**: champion per target versus naive, and SHAP feature importance.
+* **Models & explanations**: champion per target versus naive, SHAP feature importance, SHAP vs LIME for one
+  forecast, and the upper-quantile humidity model's alert scores.
+* **System health** (in Agent activity): the checks of the latest run, and the seasonal model-drift factors.
 * **Data exploration**: EDA charts over the feature store.
 
 Run locally with `pip install -r app/requirements.txt && streamlit run app/streamlit_app.py`.

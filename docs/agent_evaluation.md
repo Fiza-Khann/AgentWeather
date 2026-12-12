@@ -14,7 +14,15 @@ Each day at 06:00 local the champions forecast the next 24 h. A hazard day is co
 | uv_index | 215 | 152 | 152 | 138 | 14 | 14 | 0.908 | 0.908 | 0.908 | 1.000 |
 | wind_speed | 215 | 0 | 0 | 0 | 0 | 0 | – | – | – | – |
 | precipitation | 215 | 0 | 0 | 0 | 0 | 0 | – | – | – | – |
-| humidity | 215 | 99 | 15 | 14 | 1 | 85 | 0.933 | 0.141 | 0.246 | 0.929 |
+| humidity | 215 | 99 | 111 | 67 | 44 | 32 | 0.604 | 0.677 | 0.638 | 0.985 |
+
+
+Humidity ≥ 90 %: the Alert Agent tests the upper-quantile forecast. The same rules on the mean forecast only, for comparison:
+
+| metric | days | observed hazard days | alerts | TP | FP | FN | precision | recall | F1 | same level |
+|---|---|---|---|---|---|---|---|---|---|---|
+| humidity (mean model) | 215 | 99 | 15 | 14 | 1 | 85 | 0.933 | 0.141 | 0.246 | 0.929 |
+| humidity (upper quantile) | 215 | 99 | 111 | 67 | 44 | 32 | 0.604 | 0.677 | 0.638 | 0.985 |
 
 ## Data drift: PSI on rolling 7-day windows
 
@@ -54,9 +62,23 @@ Injected shift of 1.0 SD (precipitation ×2.0): detection rate
 | wind_speed | 209 | 1.888 | 3.258 | 4.040 | 0.081 | 0.000 |
 
 
-## Model drift: live RMSE / test RMSE ≥ 1.5 on rolling 7-day windows
+## Model drift: live RMSE / seasonal baseline ≥ 1.5 on rolling 7-day windows
 
-No injected drift:
+Baseline = test RMSE × the month's seasonal factor (naive-forecast difficulty of the month, at least 1).
+
+No injected drift, seasonal baseline (as the Drift Agent checks):
+
+| metric | windows | median ratio | flagged |
+|---|---|---|---|
+| aqi | 209 | 0.760 | 0.043 |
+| temperature | 209 | 0.788 | 0.029 |
+| precipitation | 209 | 0.532 | 0.110 |
+| humidity | 209 | 0.484 | 0.029 |
+| uv_index | 209 | 0.709 | 0.072 |
+| wind_speed | 209 | 0.928 | 0.000 |
+
+
+No injected drift, plain test RMSE (before the seasonal baseline):
 
 | metric | windows | median ratio | flagged |
 |---|---|---|---|
@@ -68,39 +90,51 @@ No injected drift:
 | wind_speed | 209 | 0.944 | 0.000 |
 
 
+Winter windows of the test period (Nov–Dec, unseen by the models; every flag is a false alarm), plain vs seasonal baseline:
+
+| metric | windows | flagged (plain) | flagged (seasonal) |
+|---|---|---|---|
+| aqi | 34 | 0.235 | 0.000 |
+| temperature | 34 | 0.353 | 0.118 |
+| precipitation | 34 | 0.206 | 0.206 |
+| humidity | 34 | 0.647 | 0.000 |
+| uv_index | 34 | 0.000 | 0.000 |
+| wind_speed | 34 | 0.000 | 0.000 |
+
+
 Observations biased by 1.0× test RMSE: detection rate
 
 | metric | windows | median ratio | flagged |
 |---|---|---|---|
-| aqi | 209 | 1.177 | 0.230 |
-| temperature | 209 | 1.228 | 0.325 |
-| precipitation | 209 | 1.125 | 0.167 |
-| humidity | 209 | 1.202 | 0.282 |
-| uv_index | 209 | 1.380 | 0.421 |
-| wind_speed | 209 | 1.267 | 0.230 |
+| aqi | 209 | 1.094 | 0.187 |
+| temperature | 209 | 1.159 | 0.139 |
+| precipitation | 209 | 0.936 | 0.105 |
+| humidity | 209 | 1.152 | 0.067 |
+| uv_index | 209 | 1.131 | 0.134 |
+| wind_speed | 209 | 1.214 | 0.187 |
 
 
 Observations biased by 1.5× test RMSE: detection rate
 
 | metric | windows | median ratio | flagged |
 |---|---|---|---|
-| aqi | 209 | 1.610 | 0.703 |
-| temperature | 209 | 1.643 | 0.660 |
-| precipitation | 209 | 1.469 | 0.464 |
-| humidity | 209 | 1.669 | 0.866 |
-| uv_index | 209 | 1.785 | 0.828 |
-| wind_speed | 209 | 1.652 | 0.684 |
+| aqi | 209 | 1.510 | 0.507 |
+| temperature | 209 | 1.553 | 0.627 |
+| precipitation | 209 | 1.407 | 0.316 |
+| humidity | 209 | 1.594 | 0.718 |
+| uv_index | 209 | 1.529 | 0.598 |
+| wind_speed | 209 | 1.601 | 0.632 |
 
 
 ## LLM calls (live agent call log)
 
 | agent | LLM attempts | ok | errors | error rate | answered by fallback model | template fallbacks | latency p50 ms | latency p95 ms |
 |---|---|---|---|---|---|---|---|---|
-| alert | 3 | 0 | 3 | 1.0 | 0 | 3 | – | – |
-| weather_report | 9 | 1 | 8 | 0.9 | 0 | 8 | 2748.2 | 2748.2 |
+| alert | 5 | 2 | 3 | 0.6 | 0 | 3 | 807.1 | 879.1 |
+| weather_report | 11 | 3 | 8 | 0.7 | 0 | 8 | 1026.4 | 2576.0 |
 
 
-Total calls: 23, failed calls: 11.
+Total calls: 27, failed calls: 11.
 
 
 ### Failed calls
@@ -124,18 +158,23 @@ Total calls: 23, failed calls: 11.
 
 | checked_at | metric | drift_type | score | threshold | level | action |
 |---|---|---|---|---|---|---|
-| 2026-12-09 01:49:19.538833+00:00 | temperature | model | 1.939 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
-| 2026-12-09 01:49:19.538833+00:00 | humidity | model | 1.517 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
-| 2026-12-09 14:42:41.818078+00:00 | humidity | model | 1.514 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
-| 2026-12-09 14:42:41.818078+00:00 | temperature | model | 1.784 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
-| 2026-12-10 05:40:23.862068+00:00 | temperature | data | 1.878 | 2.688 | warn | warn_logged |
 | 2026-12-10 05:40:23.862068+00:00 | temperature | model | 1.893 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
+| 2026-12-10 05:40:23.862068+00:00 | temperature | data | 1.878 | 2.688 | warn | warn_logged |
 | 2026-12-10 22:27:45.223758+00:00 | humidity | data | 2.936 | 3.095 | warn | warn_logged |
 | 2026-12-10 22:27:45.223758+00:00 | temperature | data | 1.922 | 2.688 | warn | warn_logged |
 | 2026-12-10 22:27:45.223758+00:00 | temperature | model | 1.735 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
 | 2026-12-11 12:00:45.612621+00:00 | humidity | data | 4.837 | 3.095 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
 | 2026-12-11 12:00:45.612621+00:00 | temperature | data | 2.495 | 2.688 | warn | warn_logged |
 | 2026-12-11 12:00:45.612621+00:00 | temperature | model | 1.913 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
+| 2026-12-12 05:45:52.674907+00:00 | temperature | data | 2.351 | 2.687 | warn | warn_logged |
 | 2026-12-12 05:45:52.674907+00:00 | humidity | data | 5.412 | 3.095 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
 | 2026-12-12 05:45:52.674907+00:00 | temperature | model | 1.961 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
-| 2026-12-12 05:45:52.674907+00:00 | temperature | data | 2.351 | 2.687 | warn | warn_logged |
+| 2026-12-12 11:17:44.662571+00:00 | humidity | data | 4.272 | 3.095 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
+| 2026-12-12 11:17:44.662571+00:00 | temperature | data | 2.352 | 2.687 | warn | warn_logged |
+| 2026-12-12 11:17:44.662571+00:00 | temperature | model | 1.946 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
+| 2026-12-12 11:22:41.071435+00:00 | temperature | data | 2.352 | 2.687 | warn | warn_logged |
+| 2026-12-12 11:22:41.071435+00:00 | temperature | model | 1.946 | 1.500 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
+| 2026-12-12 11:22:41.071435+00:00 | humidity | data | 4.272 | 3.095 | retrain | retrain_triggered (HTTP 204); team: github_issue:ok |
+| 2026-12-12 12:06:37.759614+00:00 | temperature | model | 1.943 | 1.500 | retrain | retrain_cooldown (last trigger 2026-12-12 11:22:41.071435+00:00) |
+| 2026-12-12 12:06:37.759614+00:00 | temperature | data | 2.354 | 2.687 | warn | warn_logged |
+| 2026-12-12 12:06:37.759614+00:00 | humidity | data | 4.264 | 3.095 | retrain | retrain_cooldown (last trigger 2026-12-12 11:22:41.071435+00:00) |

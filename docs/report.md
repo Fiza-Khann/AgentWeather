@@ -107,6 +107,40 @@ every registered model and shown on the dashboard:
 * Temperature, UV and humidity are driven by their current value and 24 h lag.
 * Wind and rain are driven by pressure tendency.
 
+**LIME, and how far a single explanation can be trusted.** Each training run explains the deployed model's newest
+test-hour forecast (10 Dec 2026, 12:00 UTC) twice: with SHAP and with LIME, a linear surrogate fitted to the model
+around that hour. The dashboard shows both side by side, and the overlap of their top-8 features.
+* LIME's default settings did not work here: the surrogate's R² was 0.01–0.2 for the tree models. It samples every
+  feature independently over the whole training range, and the 180 features are strongly correlated (lags and
+  rolling means of the same variable), so most samples are unrealistic weather.
+* Sampling around the forecast hour instead (continuous features, `sample_around_instance`) raised the R² to
+  0.43–0.95 for the deployed models.
+
+| Target (deployed model) | LIME R² | SHAP/LIME top-8 overlap | Same top feature |
+|---|---|---|---|
+| Temperature (HistGBM) | 0.95 | 0.60 | no |
+| Humidity (Random Forest) | 0.77 | 0.33 | yes |
+| Humidity upper quantile (HistGBM, q = 0.9) | 0.83 | 0.33 | no |
+| UV index (Random Forest) | 0.73 | 0.46 | no |
+| AQI (HistGBM) | 0.43 | 0.46 | yes |
+| Wind speed, u, v (Ridge) | 0.58–0.76 | 1.00 | 1 of 3 |
+| Rain (Logistic) | 0.08 | 1.00 | no |
+
+* For the linear models the two methods select the same features, as expected.
+* For the tree models they share a third to a half of their top features. Both point to the current value, its
+  24 h lag and the season, but rank them differently. SHAP (exact for these models) is the reference; LIME is
+  a cross-check that is only meaningful where its R² is high.
+* Precipitation's champion is the LSTM, which takes sequences rather than feature rows; it is explained through
+  the best tabular model, whose LIME fit is poor (R² 0.04).
+
+**Upper-quantile humidity model.** The mean models smooth short humid spells away, so the "very humid" alert
+(≥ 90%) caught only 14% of humid days (§7.1). A second humidity model, gradient boosting with pinball (quantile)
+loss, forecasts a high percentile of humidity 24 h ahead, and the Alert Agent tests the threshold against it. The
+quantile is chosen by alert F1 on the **validation** period (0.75: 0.58, 0.80: 0.61, 0.85: 0.64, **0.90: 0.65**),
+then scored once on test: 84% of observed hours fall at or below the q90 forecast (pinball loss 1.17). The
+forecast is never allowed below the mean forecast. A new quantile model replaces the current one only if its test
+alert F1 is at least as high.
+
 ## 5. Pipelines and infrastructure
 
 | Job | Schedule | What it does |
@@ -125,15 +159,19 @@ allows 6 CPUs and two materialization jobs at once exceed it (see §8).
 ## 6. Agent layer
 
 One LangGraph `StateGraph` and one shared `AgentState`:
-`forecast → alert → weather_report (daily) → drift → log`. The previous run's state is read back from
+`health → forecast → alert → weather_report (daily) → drift → log`. The previous run's state is read back from
 `agent_runs`, so an alert that is still active is not announced again.
 
-| Agent | Role | LLM use | Fallback |
+| Node | Role | LLM use | Fallback |
 |---|---|---|---|
-| Forecast | champion models → next 24 h for all metrics; writes the forecast ledger | none | a metric with a broken model is skipped and logged; the others continue |
-| Alert | hazard rules on the forecast; messages for the public, sensitive groups and outdoor workers | Groq, JSON schema-validated | rule-based templates |
+| Health | checks secrets, data freshness, the age of the saved run state and the Hopsworks materialization jobs; if any fails: run marked "degraded", one GitHub issue (label `health`, at most one a day and none while one is open) | none | never stops the run |
+| Forecast | champion models → next 24 h for all metrics, plus the upper-quantile humidity forecast; writes the forecast ledger | none | a metric with a broken model is skipped and logged; the others continue |
+| Alert | hazard rules on the forecast (the humid rule on the upper-quantile forecast, worded "may reach"); messages for the public, sensitive groups and outdoor workers | Groq, JSON schema-validated | rule-based templates |
 | Weather Report | daily news-style report at the first run after 06:00 local | Groq | template report |
-| Drift | data drift (PSI) and model drift (ledger RMSE / test RMSE); on drift: `repository_dispatch` retrain + GitHub issue (24 h cooldown) | none | – |
+| Drift | data drift (PSI) and model drift (ledger RMSE / seasonal baseline, §7.2); on drift: `repository_dispatch` retrain + GitHub issue (24 h cooldown) | none | – |
+
+Every check in the health node comes from a failure this project actually had (§8): each was visible only in the
+logs, days after it started. The first run with the health node (12 Dec 13:06 UTC) passed all checks.
 
 Hazard thresholds use published scales:
 * AQI: US EPA AQI bands
@@ -163,7 +201,8 @@ forecast and on the observed values for the same 24 h. A *hit* is a day both fla
 | AQI (≥ 101) | 48 | 71 | 0.62 | 0.92 | 0.74 | 0.91 |
 | Heat index (≥ 32 °C feels-like) | 185 | 186 | 0.98 | 0.99 | 0.99 | 0.90 |
 | UV (≥ 6) | 152 | 152 | 0.91 | 0.91 | 0.91 | 1.00 |
-| Humidity (≥ 90%) | 99 | 15 | 0.93 | 0.14 | 0.25 | 0.93 |
+| Humidity (≥ 90%), mean forecast (before) | 99 | 15 | 0.93 | 0.14 | 0.25 | 0.93 |
+| **Humidity (≥ 90%), upper-quantile forecast (now)** | 99 | 111 | 0.60 | **0.68** | **0.64** | 0.99 |
 | Heat ≥ 40 °C, wind ≥ 39 km/h, rain ≥ 7.6 mm/h | 0 | 0 | – | – | – | – |
 
 * **Heat index and UV** alerts are reliable. When the forecast and the observation both raise an alert, they
@@ -171,9 +210,10 @@ forecast and on the observed values for the same 24 h. A *hit* is a day both fla
 * **AQI** alerts catch 92% of bad-air days. Almost two in five AQI alerts are false alarms, most of them at the
   "unhealthy for sensitive groups" boundary (AQI ≈ 100). For a health warning, high recall at the cost of
   precision is the right trade-off.
-* **Humidity ≥ 90%** is missed on most days. Regression models predict the conditional mean, so short humid peaks
-  are smoothed away. This is the lowest-severity hazard. A fix would be to alert on a lower forecast threshold
-  calibrated for recall, or to use quantile models.
+* **Humidity ≥ 90%** was missed on most days by the mean forecast (recall 14%): regression models predict the
+  conditional mean, so short humid peaks are smoothed away. Testing the threshold against the upper-quantile
+  forecast (§4) catches **68%** of humid days and raises F1 from 0.25 to 0.64. The price is more false alarms
+  (precision 0.93 → 0.60), acceptable for this lowest-severity hazard; the alert says humidity *may* reach the level.
 * There were no heatwave, gale or heavy-rain hours in the test period, so those rules are untested on real events.
   Their logic is covered by unit tests.
 
@@ -210,18 +250,27 @@ Notes:
 * The wind row is distorted by the regime change: the test period is already below the reference, so an upward
   shift moves it back toward the reference.
 
-**Model drift.** Model drift fires when the 7-day ledger RMSE is at least 1.5× the test RMSE, with at least 48
-forecasts.
+**Model drift.** Model drift fires when the 7-day ledger RMSE is at least 1.5× a baseline, with at least 48
+forecasts. The first version used the champion's test RMSE as the baseline. But 24 h-ahead error depends strongly
+on the season: naive (persistence) temperature RMSE in Karachi is 0.6 °C in August and 1.6 °C in February. The
+test period (May–Dec) is mostly summer, so every winter week looked like drift (see *Live* below).
 
-| | AQI | Temp. | Precip. | Humidity | UV | Wind |
+Fix: a **seasonal baseline**, the test RMSE × the month's seasonal factor. The factor is the naive RMSE of that
+month over all years divided by the naive RMSE of the test period's month mix. It uses no fitted model, so it is
+not biased by training fit, and it is never below 1, so easy months are not checked more strictly than before.
+Temperature factors run from 1.0 (Jun–Sep) to 1.62 (Mar), with 1.20 in December; humidity reaches 1.88 (Feb);
+UV stays at 1.0 in winter.
+
+| Flagged | AQI | Temp. | Precip. | Humidity | UV | Wind |
 |---|---|---|---|---|---|---|
-| Flagged, no drift | 8% | 9% | 13% | 18% | 18% | 0% |
-| Flagged, observations biased by 1.5× RMSE | 70% | 66% | 46% | 87% | 83% | 68% |
+| No drift, whole test period: plain → **seasonal** | 8% → **4%** | 9% → **3%** | 13% → **11%** | 18% → **3%** | 18% → **7%** | 0% → 0% |
+| No drift, winter weeks of the test period (34 windows, Nov–Dec): plain → **seasonal** | 24% → **0%** | 35% → **12%** | 21% → 21% | 65% → **0%** | 0% → 0% | 0% → 0% |
+| Observations biased by 1.5× RMSE: plain → seasonal | 70% → 51% | 66% → 63% | 46% → 32% | 87% → 72% | 83% → 60% | 68% → 63% |
 
-Model drift catches the shifts data drift misses, for example a sensor offset or a regime the model has not seen.
-It also fires during ordinary bad weeks. Its cost is low: a retrain promotes a new model only if it is better, and
-the 24 h cooldown limits issues to one a day. Two ways to reduce the noise would be per-metric calibration, as done
-for PSI, or requiring two consecutive flagged days.
+Model drift now raises far fewer false alarms, above all in winter. The cost is lower sensitivity in hard months:
+the same absolute error is less alarming in February than in August, which is the intended behaviour. Model drift
+still catches shifts data drift misses, for example a sensor offset or a regime the model has not seen. A retrain
+promotes a new model only if it is better, and the 24 h cooldown limits issues to one a day.
 
 **Live (8–12 Dec 2026, 7 checks).** All 7 checks requested a retrain. Each request reached GitHub (HTTP 204),
 started the training workflow and opened a GitHub issue:
@@ -236,9 +285,10 @@ started the training workflow and opened a GitHub issue:
 The 24 h retrain cooldown did not work live, because of the stuck `agent_runs` job described in §8, so retrains were
 requested on almost every check. Retraining worked as designed: new temperature models were promoted on 9 Dec (by a
 drift-triggered run) and 10 Dec (by the daily run). Temperature drift kept firing after both, so the cause is the
-season, not a stale model: the test RMSE behind the threshold comes from a mostly summer period. Comparing live
-error with the test RMSE of the same season, or giving recent weeks more weight in training, would stop the repeated
-flags.
+season, not a stale model: the test RMSE behind the threshold comes from a mostly summer period. This led to the
+seasonal baseline above (live from 12 Dec). With December's factor of 1.20 the six temperature scores become
+1.44–1.63: four of six would still have fired, because this December's error (1.59 °C) is high even for the season.
+Both humidity model-drift flags (1.51–1.52) would not have fired (factor 1.44).
 
 ### 7.3 LLM reliability
 
@@ -246,10 +296,13 @@ Live (6–12 Dec 2026):
 
 | Agent | LLM attempts | OK | Failures | Answered by the fallback model | Template fallbacks | Latency (p50) |
 |---|---|---|---|---|---|---|
-| Alert | 3 | 0 | 3 | 0 | 3 | – |
-| Weather report | 9 | 1 | 8 | 0 | 8 | 2.7 s |
+| Alert | 5 | 2 | 3 | 0 | 3 | 0.8 s |
+| Weather report | 11 | 3 | 8 | 0 | 8 | 1.0 s |
 
-The one successful call is from the first run on 6 Dec, which ran locally with the key in `.env`. **All 11 calls from
+Since the key was added (12 Dec), every call has succeeded on the primary model (4 of 4); all 11 failures are from
+8–12 Dec.
+
+Before 12 Dec, the only successful call was from the first run on 6 Dec, which ran locally with the key in `.env`. **All 11 calls from
 GitHub Actions (8–12 Dec) failed with `GROQ_API_KEY not set`**, because the secret had never been added to the
 repository (§8). The fallback chain worked as designed: no run crashed, and every alert and report was published
 from the rule-based templates, with each failure in the failure log and on the dashboard. The failure log is how the
@@ -305,16 +358,19 @@ The dashboard's *forecast skill* panel shows these numbers live.
 
 ## 9. Limitations and next steps
 
+Done since the first version of this report (12 Dec 2026): upper-quantile humidity alerts (§4, §7.1), a seasonal
+model-drift baseline (§7.2), LIME next to SHAP (§4) and a pipeline health check (§6).
+
 * **Live history is short.** Alert and drift quality are measured by backtest. The ledger, call log and drift log
   will give live numbers as they grow, and `pipelines.evaluate_agents` regenerates the report.
-* **Humidity peaks and rain timing** are poorly forecast by mean regressors. Quantile or probabilistic models would
-  improve both alerting and rain forecasts.
+* **Rain timing** is still poorly forecast by mean regressors (negative R²). The quantile approach used for humidity
+  could be applied to rain amount, or a probabilistic model trained for the monsoon months.
 * **Drift sensitivity:** PSI on one week cannot reliably detect a 1 SD shift in slowly varying metrics such as AQI.
-  A longer window, or a change-point test on the forecast residuals, would detect earlier. Model drift needs
-  calibration to reduce noise.
+  A longer window, or a change-point test on the forecast residuals, would detect earlier. The seasonal baseline
+  trades some model-drift sensitivity in hard months for far fewer false alarms (§7.2).
 * **Upstream changes:** the 2024 → 2025 wind change shows that the provider's model updates are a drift source of
   their own. Training only on data after the change, or adding a regime indicator, would remove the bias.
-* **Seasonal error baseline:** model drift compares live error with a test RMSE from a mostly summer period, so winter
-  weeks are flagged even after a retrain (§7.2). Seasonal reference errors would fix this.
-* **Pipeline health checks:** the run-state and LLM-key problems in §8 were only visible in the logs. A check at the
-  start of each run (secrets present, the last materialization job succeeded) would report them straight away.
+* **Explanations of tree models disagree in detail:** SHAP and LIME share only a third to a half of their top
+  features for the tree models (§4). SHAP is exact for these models and is the reference; LIME is a cross-check.
+* **The health check reports but does not repair.** A stuck materialization job still needs to be stopped by hand
+  in Hopsworks; the check makes sure that happens within a day instead of after five.
