@@ -230,6 +230,20 @@ class HopsworksStore:
             return pd.DataFrame()
 
 
+def load_snapshot(store) -> dict | None:
+    """The newest run as saved by the agents' log node ({"run": run record, "ledger": its forecasts}), or None.
+
+    Lives here, not in ``agents``, so the dashboard can read it without importing LangGraph.
+    """
+    if not hasattr(store, "get_json"):
+        return None
+    try:
+        return store.get_json(config.RUN_SNAPSHOT)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not read the run snapshot: %s", e)
+        return None
+
+
 def get_store():
     if config.HOPSWORKS_API_KEY:
         return HopsworksStore()

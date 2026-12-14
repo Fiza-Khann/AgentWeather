@@ -8,24 +8,13 @@ import logging
 import pandas as pd
 
 from .. import config
-from ..store import prepare_for_store
+from ..store import load_snapshot, prepare_for_store
 
 log = logging.getLogger(__name__)
 
 
 def _json(o) -> str:
     return json.dumps(o, default=str, ensure_ascii=False)
-
-
-def load_snapshot(store) -> dict | None:
-    """The newest run as saved by ``write_logs`` ({"run": run record, "ledger": its forecasts}), or None."""
-    if not hasattr(store, "get_json"):
-        return None
-    try:
-        return store.get_json(config.RUN_SNAPSHOT)
-    except Exception as e:  # noqa: BLE001
-        log.warning("Could not read the run snapshot: %s", e)
-        return None
 
 
 def load_previous_state(store, now: pd.Timestamp) -> dict:

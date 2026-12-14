@@ -42,7 +42,7 @@ def _utc(s: pd.Series) -> pd.Series:
 
 def _snapshot(store) -> dict:
     """Newest run, saved every hour (the tables are materialized only every 6 h)."""
-    from .agents.persistence import load_snapshot
+    from .store import load_snapshot  # not agents.persistence: the dashboard has no LangGraph
     return load_snapshot(store) or {}
 
 
