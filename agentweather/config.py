@@ -44,14 +44,19 @@ RUNS_FG = "agent_runs"               # one row per graph run: alerts, report, pe
 # and each group's materialization job runs on a staggered Hopsworks schedule (Quartz cron, UTC) so jobs
 # (~3.5 min each) never overlap. Logs: hourly, before the next agent run. Weather: every 6 h, incl. 01:49
 # and 01:55, before the 02:30 training run.
+# Each run is a billed Spark job: the free tier's $10/month budget ran out on 14 Dec 2026 with four groups
+# materialized hourly (~104 jobs/day). Logs now every 6 h, features and raw data once a day before the 02:30
+# training run (18 jobs/day). The hourly agents and the dashboard read the newest run from a small JSON
+# snapshot (``RUN_SNAPSHOT``), which needs no Spark job, so they do not wait for these schedules.
 MATERIALIZATION_SCHEDULES = {
-    RUNS_FG: "0 25 * ? * * *",
-    LEDGER_FG: "0 31 * ? * * *",
-    CALL_LOG_FG: "0 37 * ? * * *",
-    DRIFT_LOG_FG: "0 43 * ? * * *",
-    FEATURES_FG: "0 49 1/6 ? * * *",
-    RAW_FG: "0 55 1/6 ? * * *",
+    RUNS_FG: "0 25 0/6 ? * * *",
+    LEDGER_FG: "0 31 0/6 ? * * *",
+    CALL_LOG_FG: "0 37 0/6 ? * * *",
+    DRIFT_LOG_FG: "0 43 0/6 ? * * *",
+    FEATURES_FG: "0 49 1 ? * * *",
+    RAW_FG: "0 55 1 ? * * *",
 }
+RUN_SNAPSHOT = "latest_run"  # JSON file in the project's Resources dataset (LocalStore: data/feature_store)
 
 # --- LLM (Alert + Weather Report agents) ------------------------------------
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")

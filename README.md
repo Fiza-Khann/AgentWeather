@@ -199,8 +199,11 @@ Every call, including failed ones, is written to `agent_call_log` with agent, mo
 Failed calls are the failure log.
 
 **Logs (Hopsworks feature groups).** `forecast_ledger`, `agent_call_log`, `drift_log`, `agent_runs`. Rows are queued
-hourly and materialized by staggered Hopsworks schedules. The free tier has 6 CPUs, so the jobs must not overlap.
-As a result, the newest run becomes readable up to about an hour after it finishes.
+hourly and materialized by staggered Hopsworks schedules: the logs every 6 h, the raw and feature data once a day
+before training. Each run is a billed Spark job, and the free tier's $10/month budget does not cover hourly
+materialization. Feature-group statistics are off for the same reason. Each run also saves a small JSON snapshot
+(its run record and forecasts) to the project's `Resources/agentweather` folder, which needs no Spark job, so the
+next run's agents and the dashboard always see the newest run.
 
 ## Dashboard
 

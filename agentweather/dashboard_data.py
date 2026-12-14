@@ -40,18 +40,34 @@ def _utc(s: pd.Series) -> pd.Series:
     return pd.to_datetime(s, utc=True)
 
 
-def recent_runs(store, days: int = 14) -> pd.DataFrame:
+def _snapshot(store) -> dict:
+    """Newest run, saved every hour (the tables are materialized only every 6 h)."""
+    from .agents.persistence import load_snapshot
+    return load_snapshot(store) or {}
+
+
+def recent_runs(store, days: int = 14, snapshot: dict | None = None) -> pd.DataFrame:
     runs = store.read_since(config.RUNS_FG, "run_at", pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days))
-    if runs is None or runs.empty:
+    runs = pd.DataFrame() if runs is None else runs
+    snap = (snapshot if snapshot is not None else _snapshot(store)).get("run")
+    if snap:
+        row = pd.DataFrame([snap])
+        runs = row if runs.empty else pd.concat([runs, row[[c for c in row if c in runs]]], ignore_index=True)
+    if runs.empty:
         return pd.DataFrame()
     runs["run_at"] = _utc(runs["run_at"])
+    runs = runs.drop_duplicates("run_id", keep="last")
     return runs.sort_values("run_at").reset_index(drop=True)
 
 
-def latest_forecast(store) -> tuple[pd.DataFrame, dict]:
-    """Newest run in the forecast ledger, pivoted to one row per target hour."""
+def latest_forecast(store, snapshot: dict | None = None) -> tuple[pd.DataFrame, dict]:
+    """Newest run in the forecast ledger (or the newer hourly snapshot), pivoted to one row per target hour."""
     led = store.read_since(config.LEDGER_FG, "target_time", pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=30))
-    if led is None or led.empty:
+    led = pd.DataFrame() if led is None else led
+    snap = (snapshot if snapshot is not None else _snapshot(store)).get("ledger")
+    if snap:
+        led = pd.concat([led, pd.DataFrame(snap)], ignore_index=True)
+    if led.empty:
         return pd.DataFrame(), {}
     led["made_at"], led["target_time"] = _utc(led["made_at"]), _utc(led["target_time"])
     run = led.sort_values("made_at")["run_id"].iloc[-1]

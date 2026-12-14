@@ -180,3 +180,51 @@ def test_alert_team_comments_on_the_open_issue(monkeypatch, open_issues, expecte
     path, payload = gh.posts[0]
     assert path == expected_path
     assert ("labels" in payload) == (expected_path == "issues")
+
+
+# --- run snapshot and fewer materialization jobs ---------------------------------------------------
+
+
+def test_run_snapshot_keeps_state_and_dashboard_current_without_materialization(setup):  # noqa: F811
+    from agentweather import dashboard_data as dd
+    from agentweather.agents.persistence import load_previous_state
+
+    store, registry, context = setup
+    state = run_agents(store, registry, context, llm=LLMClient("t", api_key=None))
+    snap = store.get_json(config.RUN_SNAPSHOT)
+    assert snap["run"]["run_id"] == state["run_id"] and len(snap["ledger"]) == len(state["ledger_rows"])
+
+    class SnapshotOnly(LocalStore):  # the tables are not materialized yet
+        def read_since(self, *a, **k):
+            return pd.DataFrame()
+
+    lagging = SnapshotOnly(store.root)
+    previous = load_previous_state(lagging, state["run_at"] + pd.Timedelta(hours=1))
+    assert previous["run_at"] == str(state["run_at"])
+    wide, meta = dd.latest_forecast(lagging)
+    assert meta["run_id"] == state["run_id"] and len(wide) == config.HORIZON_HOURS
+    assert dd.recent_runs(lagging)["run_id"].tolist() == [state["run_id"]]
+
+
+class _Execution:
+    def __init__(self, hours_ago, status):
+        self.submission_time = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=hours_ago)
+        self.state, self.final_status = ("FINISHED", status) if status else ("RUNNING", "UNDEFINED")
+
+
+def _status(executions):
+    from types import SimpleNamespace
+
+    from agentweather.store import HopsworksStore
+
+    job = SimpleNamespace(get_executions=lambda: executions)
+    store = HopsworksStore.__new__(HopsworksStore)
+    store.fs = SimpleNamespace(get_feature_group=lambda name, version: SimpleNamespace(materialization_job=job))
+    return store.materialization_status(["agent_runs"])[0]
+
+
+def test_materialization_flags_two_failures_in_a_row_or_a_stuck_run():
+    assert _status([_Execution(1, "FAILED"), _Execution(7, "SUCCEEDED")])["ok"]          # one transient failure
+    assert not _status([_Execution(1, "FAILED"), _Execution(7, "FAILED")])["ok"]
+    assert not _status([_Execution(3, None), _Execution(9, "SUCCEEDED")])["ok"]          # stuck > 2 h
+    assert _status([_Execution(0.5, None), _Execution(6, "SUCCEEDED")])["ok"]            # still running, recent

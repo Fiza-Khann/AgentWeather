@@ -8,8 +8,10 @@ Both upsert on the primary key, so re-running a pipeline for the same hours is i
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +44,13 @@ class LocalStore:
         df.to_parquet(path, index=False)
         log.info("LocalStore: %s now has %d rows", path.name, len(df))
 
+    def put_json(self, key: str, obj) -> None:
+        (self.root / f"{key}.json").write_text(json.dumps(obj, default=str), encoding="utf-8")
+
+    def get_json(self, key: str):
+        path = self.root / f"{key}.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
     def read(self, name: str, version: int = config.FG_VERSION) -> pd.DataFrame:
         path = self._path(name, version)
         if not path.exists():
@@ -68,8 +77,6 @@ def hopsworks_login():
     """Log in once per process and reuse the project handle."""
     global _project
     if _project is None:
-        import tempfile
-
         import hopsworks  # heavy import, only when needed
 
         kwargs = {
@@ -84,6 +91,8 @@ def hopsworks_login():
 
 
 STUCK_AFTER = pd.Timedelta(hours=2)  # a materialization run older than this and unfinished is stuck
+FAILED_STATES = {"FAILED", "FRAMEWORK_FAILURE"}
+SNAPSHOT_DIR = "Resources/agentweather"
 
 
 class HopsworksStore:
@@ -95,7 +104,7 @@ class HopsworksStore:
     def _fg(self, name, version, primary_key=None, event_time=None, description=""):
         return self.fs.get_or_create_feature_group(
             name=name, version=version, primary_key=primary_key or [], event_time=event_time,
-            description=description, online_enabled=False,
+            description=description, online_enabled=False, statistics_config=False,
             # All groups use Hudi (5.x defaults new groups to Delta, which needs the extra `deltalake` package).
             time_travel_format="HUDI",
         )
@@ -139,6 +148,11 @@ class HopsworksStore:
             if current != cron:
                 job.schedule(cron_expression=cron, start_time=datetime.now(timezone.utc))
                 log.info("Scheduled materialization of %s: %s (UTC)", fg.name, cron)
+            if fg.statistics_config is not None and fg.statistics_config.enabled:
+                # Statistics run as an extra Spark job after each materialization; nothing here uses them.
+                fg.statistics_config = False
+                fg.update_statistics_config()
+                log.info("Disabled statistics for %s", fg.name)
             self._scheduled.add(fg.name)
         except Exception as e:  # noqa: BLE001 - never fail a pipeline because of scheduling
             log.warning("Could not schedule materialization for %s: %s", fg.name, e)
@@ -158,18 +172,39 @@ class HopsworksStore:
             if not executions:
                 out.append({"check": f"materialization:{name}", "ok": True, "detail": "no executions yet"})
                 continue
-            newest = max(executions, key=lambda e: pd.Timestamp(e.submission_time))
+            executions = sorted(executions, key=lambda e: pd.Timestamp(e.submission_time), reverse=True)
+            newest = executions[0]
             submitted = pd.Timestamp(newest.submission_time)
             submitted = submitted.tz_localize("UTC") if submitted.tzinfo is None else submitted.tz_convert("UTC")
-            state, status = str(newest.state).upper(), str(newest.final_status).upper()
+            state = str(newest.state).upper()
+            # A single failed run is usually recovered by the next one: flag two failures in a row.
+            recent = [e for e in executions if str(e.state).upper() in final][:2]
+            failed = len(recent) == 2 and all(str(e.final_status).upper() == "FAILED"
+                                             or str(e.state).upper() in FAILED_STATES for e in recent)
             if state not in final and now - submitted > stuck_after:
                 ok, detail = False, f"stuck in {state} since {submitted:%Y-%m-%d %H:%M} UTC"
-            elif status == "FAILED" or state in {"FAILED", "FRAMEWORK_FAILURE"}:
-                ok, detail = False, f"last run failed ({submitted:%Y-%m-%d %H:%M} UTC)"
+            elif failed:
+                ok, detail = False, f"last two runs failed (newest {submitted:%Y-%m-%d %H:%M} UTC)"
             else:
                 ok, detail = True, f"{state.lower()} ({submitted:%Y-%m-%d %H:%M} UTC)"
             out.append({"check": f"materialization:{name}", "ok": ok, "detail": detail})
         return out
+
+    def put_json(self, key: str, obj) -> None:
+        """Small JSON file in the project's Resources dataset: a REST upload, no Spark job."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"{key}.json"
+            path.write_text(json.dumps(obj, default=str), encoding="utf-8")
+            self.project.get_dataset_api().upload(str(path), SNAPSHOT_DIR, overwrite=True)
+
+    def get_json(self, key: str):
+        api = self.project.get_dataset_api()
+        remote = f"{SNAPSHOT_DIR}/{key}.json"
+        if not api.exists(remote):
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            local = api.download(remote, tmp, overwrite=True)
+            return json.loads(Path(local).read_text(encoding="utf-8"))
 
     def read(self, name: str, version: int = config.FG_VERSION) -> pd.DataFrame:
         return self.fs.get_feature_group(name, version=version).read()

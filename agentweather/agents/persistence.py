@@ -17,8 +17,40 @@ def _json(o) -> str:
     return json.dumps(o, default=str, ensure_ascii=False)
 
 
+def load_snapshot(store) -> dict | None:
+    """The newest run as saved by ``write_logs`` ({"run": run record, "ledger": its forecasts}), or None."""
+    if not hasattr(store, "get_json"):
+        return None
+    try:
+        return store.get_json(config.RUN_SNAPSHOT)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not read the run snapshot: %s", e)
+        return None
+
+
 def load_previous_state(store, now: pd.Timestamp) -> dict:
-    """State saved by the most recent run in the last 3 days ({} if none)."""
+    """State saved by the most recent run in the last 3 days ({} if none).
+
+    The snapshot is current every hour; the agent_runs table only after its 6-hourly materialization, so it
+    is the fallback (and wins if it is somehow newer).
+    """
+    snap_state = {}
+    snap = load_snapshot(store)
+    if snap and snap.get("run", {}).get("state_json"):
+        try:
+            snap_state = json.loads(snap["run"]["state_json"])
+        except (TypeError, ValueError):
+            snap_state = {}
+    table_state = _state_from_table(store, now)
+    newest = max((s for s in (snap_state, table_state) if s.get("run_at")),
+                 key=lambda s: pd.Timestamp(s["run_at"]), default=None)
+    state = newest or snap_state or table_state
+    if state.get("run_at") and now - pd.Timestamp(state["run_at"]) > pd.Timedelta(days=3):
+        return {}
+    return state
+
+
+def _state_from_table(store, now: pd.Timestamp) -> dict:
     try:
         runs = store.read_since(config.RUNS_FG, "run_at", now - pd.Timedelta(days=3))
     except Exception as e:  # noqa: BLE001 - a missing/unreadable log must not stop forecasting
@@ -86,3 +118,9 @@ def write_logs(store, state: dict, calls: list[dict], materialize: bool = False)
             store.insert(name, prepare_for_store(df), pk, event_time, desc, materialize=materialize)
         except Exception as e:  # noqa: BLE001 - keep writing the other logs
             log.error("Failed to write %s: %s", name, e)
+    if hasattr(store, "put_json"):
+        snapshot = {"run": run_record(state, calls).iloc[0].to_dict(), "ledger": state.get("ledger_rows", [])}
+        try:
+            store.put_json(config.RUN_SNAPSHOT, snapshot)
+        except Exception as e:  # noqa: BLE001
+            log.error("Failed to save the run snapshot: %s", e)

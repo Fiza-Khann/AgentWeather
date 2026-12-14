@@ -1,6 +1,6 @@
 # AgentWeather: final report
 
-10Pearls SHINE Internship, Cohort 10, Data Science track. City: Karachi (24.86 N, 67.00 E). Report date: 12 Dec 2026.
+10Pearls SHINE Internship, Cohort 10, Data Science track. City: Karachi (24.86 N, 67.00 E). Report date: 14 Dec 2026.
 
 AgentWeather forecasts six metrics 24 hours ahead: AQI, temperature, precipitation (amount and rain probability),
 humidity, UV index, and wind speed and direction. An hourly job ingests data into the Hopsworks feature store
@@ -147,14 +147,18 @@ alert F1 is at least as high.
 |---|---|---|
 | `hourly.yml` | :05 every hour, started by cron-job.org through the `workflow_dispatch` API (see §8) | ingest the last 9 days, fuse, impute, build features, queue the inserts into Hopsworks; then run the agent graph |
 | `training_pipeline.yml` | 02:30 UTC daily + `repository_dispatch: drift-detected` | train all families, SHAP, promotion, drift reference |
-| `ci.yml` | every push | ruff + 33 pytest tests (no network) |
+| `ci.yml` | every push | ruff + 46 pytest tests (no network) |
 
 Hopsworks feature groups:
 * `weather_aq_raw`, `weather_aq_features` (data)
 * `forecast_ledger`, `agent_call_log`, `drift_log`, `agent_runs` (agent logs)
 
 The hourly job only queues rows. Materialization runs on staggered Hopsworks schedules, because the free tier
-allows 6 CPUs and two materialization jobs at once exceed it (see §8).
+allows 6 CPUs and two materialization jobs at once exceed it (see §8). Since 14 Dec the logs are materialized every
+6 h and the raw and feature data once a day at 01:49/01:55 UTC, before training (18 Spark jobs a day instead of
+about 104), and feature-group statistics are off. The newest run's record and forecasts are also saved hourly as a
+JSON snapshot in the project's file storage (no Spark job), from which the next run loads its state and the
+dashboard shows the latest forecast.
 
 ## 6. Agent layer
 
@@ -171,7 +175,9 @@ One LangGraph `StateGraph` and one shared `AgentState`:
 | Drift | data drift (PSI) and model drift (ledger RMSE / seasonal baseline, §7.2); on drift: `repository_dispatch` retrain + GitHub alert (24 h cooldown; a comment on the open `drift` issue if there is one) | none | – |
 
 Every check in the health node comes from a failure this project actually had (§8): each was visible only in the
-logs, days after it started. The first run with the health node (12 Dec 13:06 UTC) passed all checks.
+logs, days after it started. The first run with the health node (12 Dec 13:06 UTC) passed all checks. Over the next 36 hours it flagged 18 runs,
+each for a failed Hopsworks materialization job, and raised one GitHub issue (#9) with the next day's failure as a
+comment; from 14 Dec it reported the frozen compute quota (§8) within the hour.
 
 Hazard thresholds use published scales:
 * AQI: US EPA AQI bands
@@ -291,17 +297,27 @@ seasonal baseline above (live from 12 Dec). With December's factor of 1.20 the s
 1.44–1.63: four of six would still have fired, because this December's error (1.59 °C) is high even for the season.
 Both humidity model-drift flags (1.51–1.52) would not have fired (factor 1.44).
 
+**Live (12 Dec 13:00 – 14 Dec 01:00, 36 hourly checks, seasonal baseline and working cooldown).**
+* **Temperature model drift** stayed at retrain level on every check (1.56–1.66 against 1.5, after the seasonal
+  factor): this December really is harder to forecast than the season's history. The cooldown limited it to
+  **one** retrain (13 Dec 12:06 UTC, GitHub issue #10); the other 35 checks were logged as `retrain_cooldown`.
+  The score fell from 1.66 to 1.56 over the period as warmer, steadier days entered the 7-day window.
+* **Humidity data drift** reached retrain level on 20 checks and warning level on 16, covered by the same
+  cooldown. **Temperature data drift** was at warning level on 10 checks.
+* AQI, precipitation, UV and wind stayed below every threshold.
+* Result: one retrain and one issue in 36 hours, against seven retrains and seven issues in the four days before.
+
 ### 7.3 LLM reliability
 
-Live (6–12 Dec 2026):
+Live (6–14 Dec 2026):
 
 | Agent | LLM attempts | OK | Failures | Answered by the fallback model | Template fallbacks | Latency (p50) |
 |---|---|---|---|---|---|---|
 | Alert | 5 | 2 | 3 | 0 | 3 | 0.8 s |
-| Weather report | 11 | 3 | 8 | 0 | 8 | 1.0 s |
+| Weather report | 12 | 4 | 8 | 0 | 8 | 1.0 s |
 
-Since the key was added (12 Dec), every call has succeeded on the primary model (4 of 4); all 11 failures are from
-8–12 Dec.
+Since the key was added (12 Dec), every call has succeeded on the primary model (5 of 5, including the daily report
+on 13 Dec); all 11 failures are from 8–12 Dec. No new hazard was forecast after 12 Dec, so no new alert was written.
 
 Before 12 Dec, the only successful call was from the first run on 6 Dec, which ran locally with the key in `.env`. **All 11 calls from
 GitHub Actions (8–12 Dec) failed with `GROQ_API_KEY not set`**, because the secret had never been added to the
@@ -317,25 +333,26 @@ Each fallback step is also covered by a unit test:
 
 ### 7.4 Live forecast skill
 
-Matured 24 h-ahead forecasts from the ledger over 5–12 Dec 2026 (138 target hours per metric), scored against
-observations:
+Matured 24 h-ahead forecasts from the ledger over the 7 days to 14 Dec 2026 (168 target hours per metric), scored
+against observations. (12 Dec version, 138 hours to 12 Dec: temperature RMSE 1.59, humidity bias −7.5.)
 
 | Metric | Live RMSE | Live MAE | Bias (forecast − observed) | Test RMSE (champion) |
 |---|---|---|---|---|
-| AQI | 10.16 | 8.92 | +5.98 | 9.58 |
-| Temperature (°C) | 1.59 | 1.24 | +0.16 | 0.81 |
-| Humidity (%) | 10.84 | 9.61 | −7.47 | 8.53 |
-| UV index | 0.24 | 0.07 | +0.06 | 0.43 |
-| Wind speed (km/h) | 2.95 | 2.39 | +0.48 | 2.76 |
+| AQI | 12.69 | 10.28 | +2.64 | 9.58 |
+| Temperature (°C) | 1.43 | 1.12 | +0.21 | 0.83 |
+| Humidity (%) | 10.96 | 9.50 | −2.10 | 8.53 |
+| UV index | 0.22 | 0.06 | +0.05 | 0.43 |
+| Wind speed (km/h) | 2.91 | 2.26 | +0.36 | 2.76 |
 | Precipitation (mm/h) | 0.03 | 0.01 | 0.00 | 0.053 |
 
-* **AQI, wind, UV and precipitation** are about as good as in testing. UV and rain look better than the test scores only
+* **Wind, UV and precipitation** are about as good as in testing. UV and rain look better than the test scores only
   because December has low UV and no rain.
-* **Temperature** error is twice the test error but almost unbiased: the models follow the average but miss the larger
-  winter day-to-day swings. This is the model drift in §7.2.
-* **Humidity** has a large negative bias: the forecasts are 7.5 points lower than the observations. This matches the
-  humidity data drift in §7.2: recent humidity lies well outside the training distribution for December.
-* **AQI** is biased high by 6 points, so AQI alerts lean toward false alarms rather than misses, as in the backtest.
+* **Temperature** error is 1.7× the test error (down from 2× on 12 Dec) and almost unbiased: the models follow the
+  average but miss the larger winter day-to-day swings. This is the model drift in §7.2.
+* **Humidity** error is 1.3× the test error. Its bias shrank from −7.5 to −2.1 points as the unusual dry spell left
+  the window.
+* **AQI** error grew to 1.3× the test error: winter AQI is higher and more variable (seasonal factor 1.6 in
+  December). It is biased high by 2.6 points, so AQI alerts lean toward false alarms rather than misses.
 
 The dashboard's *forecast skill* panel shows these numbers live.
 
@@ -356,6 +373,8 @@ The dashboard's *forecast skill* panel shows these numbers live.
 | Every LLM call from GitHub Actions failed (11 of 11, 8–12 Dec) and alerts and reports came from templates | the `GROQ_API_KEY` repository secret had never been added; locally the key came from `.env` | found through the failure log (§7.3); secret added on 12 Dec, and the next run's LLM calls succeeded |
 | 24 h retrain cooldown ignored; reports and alerts treated as new on every run | the Hopsworks materialization job for `agent_runs` hung in `INITIALIZING` from 7 Dec 13:25 UTC, and a hung execution blocks the scheduled ones, so no run state was saved and every run loaded the 6 Dec state | hung execution stopped on 12 Dec; run state is saved again from then on. The 8–12 Dec run records were not recovered, so the dashboard's alert history has a gap there; their LLM calls, drift checks and forecasts are in the other logs. Next step: check the materialization jobs' last status as part of monitoring |
 | 8 drift issues opened in 5 days, all for the same winter temperature drift | the broken cooldown (row above) and one new issue per alert | while an issue with the same label (`drift`, `health`) is open, new events are added to it as comments |
+| All Hopsworks materialization jobs fail from 14 Dec 01:37 UTC; dashboard and evaluation see data only up to then | the free tier's $10 monthly budget was spent ($10.05): every materialization and statistics run is a billed Spark job, and four groups were materialized hourly (~104 jobs a day). Hopsworks then froze compute (`exceeded quota: frozen`); the hourly runs still succeed and their rows stay queued | logs materialized every 6 h, raw/feature data daily, statistics off (18 jobs a day); run state and the latest forecast saved as a JSON snapshot that needs no Spark job. Compute returns when the budget resets next cycle; the queued rows are then written |
+| Health check marked 18 of 37 runs degraded | it flagged any failed materialization run, including single failures the next hourly run recovers from | a job is now flagged only after two failed runs in a row, or when a run is stuck for over 2 h |
 | Node 20 deprecation warnings in Actions | old action versions | upgraded to `actions/checkout@v7`, `setup-python@v7` |
 
 ## 9. Limitations and next steps
