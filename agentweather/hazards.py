@@ -27,6 +27,13 @@ SEVERITY = {  # used to sort and to compare levels
 HEAT_INDEX_LEVELS = [("extreme_danger", 54), ("danger", 41), ("extreme_caution", 32)]
 LOW_HUMIDITY = 20.0
 UPPER_SERIES = {"humidity": "humidity_upper"}  # metric -> column with its upper-quantile forecast
+# Decimals shown for a peak: whole numbers for indices and percentages, one decimal otherwise.
+PEAK_DECIMALS = {"aqi": 0, "humidity": 0, "low_humidity": 0, "wind_speed": 0}
+
+
+def round_peak(metric: str, value: float) -> float | int:
+    decimals = PEAK_DECIMALS.get(metric, 1)
+    return int(round(float(value))) if decimals == 0 else round(float(value), decimals)
 
 
 @dataclass
@@ -65,7 +72,7 @@ def _hazard(metric, level, threshold, values: pd.Series, mask: pd.Series, lowest
             basis: str = "forecast") -> Hazard:
     hit = values[mask]
     peak_t = hit.idxmin() if lowest else hit.idxmax()
-    return Hazard(metric, level, SEVERITY[level], float(threshold), round(float(hit.loc[peak_t]), 2),
+    return Hazard(metric, level, SEVERITY[level], float(threshold), round_peak(metric, hit.loc[peak_t]),
                   peak_t.isoformat(), hit.index.min().isoformat(), hit.index.max().isoformat(), int(mask.sum()),
                   basis)
 

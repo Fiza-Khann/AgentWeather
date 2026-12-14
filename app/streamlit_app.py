@@ -32,6 +32,7 @@ import plotly.graph_objects as go  # noqa: E402
 
 from agentweather import config, eda  # noqa: E402
 from agentweather import dashboard_data as dd  # noqa: E402
+from agentweather.hazards import round_peak  # noqa: E402
 
 st.set_page_config(page_title=f"AgentWeather · {config.CITY}", page_icon="🌤️", layout="wide")
 
@@ -167,7 +168,7 @@ with tab_report:
             verb = "may reach" if a.get("basis") == "upper_quantile" else "peak"
             title = (
                 f"{a['metric'].replace('_', ' ').upper()} · {a['level'].replace('_', ' ')} · "
-                f"{verb} {a['peak_value']:g} at {peak}"
+                f"{verb} {round_peak(a['metric'], a['peak_value']):g} at {peak}"
             )
             st.markdown(
                 f"<div style='border-left:6px solid {sev};padding:6px 12px;background:rgba(0,0,0,0.03);"
