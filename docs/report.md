@@ -73,23 +73,25 @@ Every model has the same `fit / predict` interface, and the forecast for t+24 h 
 * Chronological train / validation / test split (70/15/15), with a 24 h purge between parts so no target leaks
   into the next part.
 * Metrics: RMSE, MAE and R².
-* The best validation model is refit on train+val and scored on test (5 May → 6 Dec 2026).
+* The best validation model is refit on train+val and scored on test (10 May → 12 Dec 2026).
 
 **Promotion.** A model replaces the champion in the Hopsworks model registry only if it has lower RMSE on test rows
 the champion never saw.
 
-Current champions (test period, 5,164 hours):
+Current champions (test period, 5,187 hours), from the retraining on 14 Dec 2026 in the new Hopsworks project
+(§8). The first project's champions, trained on data to 6 Dec, scored within 4% of these on every target except wind direction (16.5°, on a test period 5 days earlier); the
+evaluation in §7 used those first models.
 
 | Target | Champion | RMSE | MAE | R² | Naive RMSE | vs naive |
 |---|---|---|---|---|---|---|
-| AQI | HistGBM | 9.60 | 6.63 | 0.71 | 12.64 | −24% |
-| Temperature (°C) | HistGBM | 0.83 | 0.57 | 0.92 | 0.88 | −6% |
-| Precipitation (mm/h) | LSTM | 0.061 | 0.029 | −0.36 | 0.066 | −7% |
-| Humidity (%) | Random Forest | 8.22 | 5.25 | 0.79 | 9.46 | −13% |
-| UV index | Random Forest | 0.42 | 0.16 | 0.97 | 0.52 | −18% |
-| Wind speed (km/h) | Ridge | 2.78 | 2.17 | 0.60 | 3.02 | −8% |
-| Rain probability (√Brier) | Logistic | 0.145 | – | – | 0.195 | −26% |
-| Wind direction (circular MAE) | Ridge u/v | 16.5° | | | 18.3° | −10% |
+| AQI | HistGBM | 9.92 | 6.82 | 0.69 | 13.05 | −24% |
+| Temperature (°C) | Random Forest | 0.86 | 0.58 | 0.92 | 0.91 | −5% |
+| Precipitation (mm/h) | LSTM | 0.063 | 0.033 | −0.43 | 0.066 | −5% |
+| Humidity (%) | Random Forest | 8.41 | 5.44 | 0.78 | 9.63 | −13% |
+| UV index | Random Forest | 0.43 | 0.16 | 0.97 | 0.52 | −17% |
+| Wind speed (km/h) | Ridge | 2.79 | 2.18 | 0.62 | 3.03 | −8% |
+| Rain probability (√Brier) | Logistic | 0.146 | – | – | 0.196 | −26% |
+| Wind direction (circular MAE) | LSTM u/v | 18.4° | | | 19.5° | −6% |
 
 Comparison of all families on test: README, *Results*.
 
@@ -97,7 +99,7 @@ Findings:
 * Tree ensembles and Ridge beat persistence on every metric.
 * SARIMAX beats persistence only on AQI: Fourier seasonality plus short memory cannot use the cross-variable
   signals.
-* The LSTM is competitive but rarely the best.
+* The LSTM is competitive and wins three targets (precipitation, wind u and v), each by a small margin.
 * Precipitation has negative R² despite beating persistence. Rain is rare in Karachi outside the monsoon, so
   every model predicts close to zero and misses the timing of showers.
 
@@ -108,26 +110,26 @@ every registered model and shown on the dashboard:
 * Wind and rain are driven by pressure tendency.
 
 **LIME, and how far a single explanation can be trusted.** Each training run explains the deployed model's newest
-test-hour forecast (10 Dec 2026, 12:00 UTC) twice: with SHAP and with LIME, a linear surrogate fitted to the model
+test-hour forecast (12 Dec 2026, 23:00 UTC) twice: with SHAP and with LIME, a linear surrogate fitted to the model
 around that hour. The dashboard shows both side by side, and the overlap of their top-8 features.
 * LIME's default settings did not work here: the surrogate's R² was 0.01–0.2 for the tree models. It samples every
   feature independently over the whole training range, and the 180 features are strongly correlated (lags and
   rolling means of the same variable), so most samples are unrealistic weather.
 * Sampling around the forecast hour instead (continuous features, `sample_around_instance`) raised the R² to
-  0.43–0.95 for the deployed models.
+  0.53–0.83 for the deployed tabular models (first project: 0.43–0.95 on 10 Dec 12:00 UTC).
 
-| Target (deployed model) | LIME R² | SHAP/LIME top-8 overlap | Same top feature |
+| Target (model explained) | LIME R² | SHAP/LIME top-8 overlap | Same top feature |
 |---|---|---|---|
-| Temperature (HistGBM) | 0.95 | 0.60 | no |
-| Humidity (Random Forest) | 0.77 | 0.33 | yes |
-| Humidity upper quantile (HistGBM, q = 0.9) | 0.83 | 0.33 | no |
-| UV index (Random Forest) | 0.73 | 0.46 | no |
-| AQI (HistGBM) | 0.43 | 0.46 | yes |
-| Wind speed, u, v (Ridge) | 0.58–0.76 | 1.00 | 1 of 3 |
-| Rain (Logistic) | 0.08 | 1.00 | no |
+| Temperature (Random Forest) | 0.83 | 1.00 | yes |
+| Humidity (Random Forest) | 0.77 | 0.46 | yes |
+| Humidity upper quantile (HistGBM, q = 0.85) | 0.76 | 0.33 | yes |
+| UV index (Random Forest) | 0.69 | 0.60 | yes |
+| AQI (HistGBM) | 0.53 | 0.33 | no |
+| Wind speed (Ridge); wind u, v (Ridge, behind the LSTM champions) | 0.58–0.79 | 1.00 | 2 of 3 |
+| Rain (Logistic) | 0.03 | 0.60 | yes |
 
 * For the linear models the two methods select the same features, as expected.
-* For the tree models they share a third to a half of their top features. Both point to the current value, its
+* For the tree models they share a third to all of their top features. Both point to the current value, its
   24 h lag and the season, but rank them differently. SHAP (exact for these models) is the reference; LIME is
   a cross-check that is only meaningful where its R² is high.
 * Precipitation's champion is the LSTM, which takes sequences rather than feature rows; it is explained through
@@ -136,8 +138,10 @@ around that hour. The dashboard shows both side by side, and the overlap of thei
 **Upper-quantile humidity model.** The mean models smooth short humid spells away, so the "very humid" alert
 (≥ 90%) caught only 14% of humid days (§7.1). A second humidity model, gradient boosting with pinball (quantile)
 loss, forecasts a high percentile of humidity 24 h ahead, and the Alert Agent tests the threshold against it. The
-quantile is chosen by alert F1 on the **validation** period (0.75: 0.58, 0.80: 0.61, 0.85: 0.64, **0.90: 0.65**),
-then scored once on test: 84% of observed hours fall at or below the q90 forecast (pinball loss 1.17). The
+quantile is chosen by alert F1 on the **validation** period (0.75: 0.60, 0.80: 0.65, **0.85: 0.66**, 0.90: 0.66),
+then scored once on test: alert F1 0.59 against 0.23 for the mean model (precision 0.63, recall 0.57), and 78% of
+observed hours fall at or below the q85 forecast (pinball loss 1.55). The first project chose q = 0.90 (test alert
+F1 0.64 against 0.26, coverage 84%); §7.1 reports that version. The
 forecast is never allowed below the mean forecast. A new quantile model replaces the current one only if its test
 alert F1 is at least as high.
 
@@ -154,7 +158,7 @@ Hopsworks feature groups:
 * `forecast_ledger`, `agent_call_log`, `drift_log`, `agent_runs` (agent logs)
 
 The hourly job only queues rows. Materialization runs on staggered Hopsworks schedules, because the free tier
-allows 6 CPUs and two materialization jobs at once exceed it (see §8). Since 14 Dec the logs are materialized every
+allows 6 CPUs and two materialization jobs at once exceed it (see §8). Since 14 Dec the project runs in a new Hopsworks account (§8), and the logs are materialized every
 6 h and the raw and feature data once a day at 01:49/01:55 UTC, before training (18 Spark jobs a day instead of
 about 104), and feature-group statistics are off. The newest run's record and forecasts are also saved hourly as a
 JSON snapshot in the project's file storage (no Spark job), from which the next run loads its state and the
@@ -195,7 +199,8 @@ prompt, response and error. The failed calls are the failure log.
 
 The agents went live on 6 Dec 2026, so the live logs are still small. Alert quality and drift detection were
 therefore also measured by **backtest over the 215-day test period** (8 May – 10 Dec 2026), using the same code the agents run
-(`python -m pipelines.evaluate_agents`).
+(`python -m pipelines.evaluate_agents`). All results in this section come from the first Hopsworks project and its
+models (5–14 Dec); the project moved to a new account on 14 Dec (§8), where the logs start again.
 
 ### 7.1 Alert quality
 
@@ -373,7 +378,7 @@ The dashboard's *forecast skill* panel shows these numbers live.
 | Every LLM call from GitHub Actions failed (11 of 11, 8–12 Dec) and alerts and reports came from templates | the `GROQ_API_KEY` repository secret had never been added; locally the key came from `.env` | found through the failure log (§7.3); secret added on 12 Dec, and the next run's LLM calls succeeded |
 | 24 h retrain cooldown ignored; reports and alerts treated as new on every run | the Hopsworks materialization job for `agent_runs` hung in `INITIALIZING` from 7 Dec 13:25 UTC, and a hung execution blocks the scheduled ones, so no run state was saved and every run loaded the 6 Dec state | hung execution stopped on 12 Dec; run state is saved again from then on. The 8–12 Dec run records were not recovered, so the dashboard's alert history has a gap there; their LLM calls, drift checks and forecasts are in the other logs. Next step: check the materialization jobs' last status as part of monitoring |
 | 8 drift issues opened in 5 days, all for the same winter temperature drift | the broken cooldown (row above) and one new issue per alert | while an issue with the same label (`drift`, `health`) is open, new events are added to it as comments |
-| All Hopsworks materialization jobs fail from 14 Dec 01:37 UTC; dashboard and evaluation see data only up to then | the free tier's $10 monthly budget was spent ($10.05): every materialization and statistics run is a billed Spark job, and four groups were materialized hourly (~104 jobs a day). Hopsworks then froze compute (`exceeded quota: frozen`); the hourly runs still succeed and their rows stay queued | logs materialized every 6 h, raw/feature data daily, statistics off (18 jobs a day); run state and the latest forecast saved as a JSON snapshot that needs no Spark job. Compute returns when the budget resets next cycle; the queued rows are then written |
+| All Hopsworks materialization jobs fail from 14 Dec 01:37 UTC; dashboard and evaluation see data only up to then | the free tier's $10 monthly budget was spent ($10.05): every materialization and statistics run is a billed Spark job, and four groups were materialized hourly (~104 jobs a day). Hopsworks then froze compute (`exceeded quota: frozen`); the hourly runs still succeed and their rows stay queued | logs materialized every 6 h, raw/feature data daily, statistics off (18 jobs a day); run state and the latest forecast saved as a JSON snapshot that needs no Spark job. The project moved to a new Hopsworks account the same day: history backfilled (34,608 hours), all models retrained (§4), hourly runs back on schedule from 12:05 UTC. The first project's logs (5–14 Dec), which §7 is based on, remain in the old account |
 | Health check marked 18 of 37 runs degraded | it flagged any failed materialization run, including single failures the next hourly run recovers from | a job is now flagged only after two failed runs in a row, or when a run is stuck for over 2 h |
 | Node 20 deprecation warnings in Actions | old action versions | upgraded to `actions/checkout@v7`, `setup-python@v7` |
 
