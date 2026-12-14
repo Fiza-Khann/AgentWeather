@@ -226,5 +226,5 @@ main file `app/streamlit_app.py`. Under *Advanced settings → Secrets* add:
 
 ```toml
 HOPSWORKS_API_KEY = "..."
-HOPSWORKS_PROJECT = "agent_weather_shine"
+HOPSWORKS_PROJECT = "<your project name>"
 ```
