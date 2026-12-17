@@ -42,17 +42,17 @@ RUNS_FG = "agent_runs"               # one row per graph run: alerts, report, pe
 # Hopsworks writes inserted rows to offline storage with one Spark job per insert. The free tier allows
 # 6 CPUs, so several jobs at once fail ("exceeded quota"). Hourly inserts therefore only queue rows (Kafka),
 # and each group's materialization job runs on a staggered Hopsworks schedule (Quartz cron, UTC) so jobs
-# (~3.5 min each) never overlap. Logs: hourly, before the next agent run. Weather: every 6 h, incl. 01:49
-# and 01:55, before the 02:30 training run.
+# (~3.5 min each) never overlap.
 # Each run is a billed Spark job: the free tier's $10/month budget ran out on 14 Dec 2026 with four groups
-# materialized hourly (~104 jobs/day). Logs now every 6 h, features and raw data once a day before the 02:30
-# training run (18 jobs/day). The hourly agents and the dashboard read the newest run from a small JSON
-# snapshot (``RUN_SNAPSHOT``), which needs no Spark job, so they do not wait for these schedules.
+# materialized hourly (~104 jobs/day), and every 6 h still cost ~$0.55/day. Logs are now materialized every
+# 12 h, raw and feature data once a day before the 02:30 training run (10 jobs/day). The hourly agents and the
+# dashboard read the newest run from a small JSON snapshot (``RUN_SNAPSHOT``), which needs no Spark job, so
+# they do not wait for these schedules.
 MATERIALIZATION_SCHEDULES = {
-    RUNS_FG: "0 25 0/6 ? * * *",
-    LEDGER_FG: "0 31 0/6 ? * * *",
-    CALL_LOG_FG: "0 37 0/6 ? * * *",
-    DRIFT_LOG_FG: "0 43 0/6 ? * * *",
+    RUNS_FG: "0 25 0/12 ? * * *",
+    LEDGER_FG: "0 31 0/12 ? * * *",
+    CALL_LOG_FG: "0 37 0/12 ? * * *",
+    DRIFT_LOG_FG: "0 43 0/12 ? * * *",
     FEATURES_FG: "0 49 1 ? * * *",
     RAW_FG: "0 55 1 ? * * *",
 }

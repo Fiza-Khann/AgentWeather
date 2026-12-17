@@ -41,7 +41,7 @@ def _utc(s: pd.Series) -> pd.Series:
 
 
 def _snapshot(store) -> dict:
-    """Newest run, saved every hour (the tables are materialized only every 6 h)."""
+    """Newest run, saved every hour (the log tables are materialized only every 12 h)."""
     from .store import load_snapshot  # not agents.persistence: the dashboard has no LangGraph
     return load_snapshot(store) or {}
 
@@ -78,7 +78,7 @@ def latest_forecast(store, snapshot: dict | None = None) -> tuple[pd.DataFrame, 
 
 
 def live_observations(past_days: int = 2) -> pd.DataFrame:
-    """Recent observed hours straight from the APIs (fresher than the 6-hourly materialized store)."""
+    """Recent observed hours straight from the APIs (fresher than the daily materialized store)."""
     weather, air = sources.fetch_recent(past_days=past_days)
     return sources.fuse(weather, air, until=sources.current_hour())
 
